@@ -121,6 +121,9 @@ def normalise_command(cmd):
   cmd = re.sub(r'ssh-rsa\s+\S+', 'ssh-rsa REDACTED', cmd)
   return cmd
 
+class DailyLimitReached(Exception):
+  pass
+
 def query_abuseipdb(ip, cache):
   if ip in cache:
     return cache[ip]
@@ -140,6 +143,9 @@ def query_abuseipdb(ip, cache):
   result = None
   try:
     response = requests.get(API_URL, headers=headers, params=params)
+    # 429 = daily limit reached, stop instead of failing on every next IP
+    if response.status_code == 429:
+      raise DailyLimitReached()
     response.raise_for_status()
     data = response.json()["data"]
 
@@ -153,9 +159,12 @@ def query_abuseipdb(ip, cache):
       "lastReportedAt":data["lastReportedAt"],
       "reports":data.get("reports",[]), # reports may be empty and there may be multiple
     }
+  except DailyLimitReached:
+    raise
   except Exception as e:
+    # don't save failed lookups in the cache, so they are tried again next run
     print(f"Error when calling ABUSEIPDB for {ip}: {e}")
-    result = None
+    return None
 
   cache[ip] = result
   return result
@@ -171,12 +180,11 @@ def enrich_with_abuseipdb(ip_data, max_queries=ABUSEIPDB_ATTEMPTS):
     
   cache = load_cache()
 
-  uncached = []
-  for ip in ip_data:
-    if ip not in cache:
-      uncached.append(ip)
+  # most active IPs first, so the daily limit is spent on the attackers that matter most
+  uncached = [ip for ip in ip_data if ip not in cache]
+  uncached.sort(key=lambda ip: ip_data[ip]["total_sessions"], reverse=True)
 
-  print(f"{len(cache)}/{len(ip_data)} IPs in cache")
+  print(f"{len(ip_data) - len(uncached)}/{len(ip_data)} IPs in cache")
 
   if max_queries is not None: 
     uncached = uncached[:max_queries] # Limit the query to max_queries
@@ -184,7 +192,11 @@ def enrich_with_abuseipdb(ip_data, max_queries=ABUSEIPDB_ATTEMPTS):
   
   i = 0
   for ip in uncached:
-    query_abuseipdb(ip, cache)
+    try:
+      query_abuseipdb(ip, cache)
+    except DailyLimitReached:
+      print("AbuseIPDB daily limit reached, run again tomorrow to continue")
+      break
     if (i + 1) % 10 == 0:
       save_cache(cache)
       print(f"{i+1}/{len(uncached)} queried")
@@ -567,13 +579,20 @@ def classify_skill(data, timing, ici):
   return "script_kiddie"
 
 if __name__ == "__main__":
-    # input folder can be given as argument, default is samples/
-  input_folder = sys.argv[1] if len(sys.argv) > 1 else "samples"
+  # add --no-logprecis to skip LogPrecis (faster, e.g. when only continuing AbuseIPDB lookups)
+  args = [a for a in sys.argv[1:] if not a.startswith("--")]
+  use_logprecis = "--no-logprecis" not in sys.argv
+  input_folder = args[0] if args else "samples"
   cowrie_files = sorted(Path(input_folder).rglob("cowrie*.json*"))
   print(f"{len(cowrie_files)} files to process\n")
 
   ip_commands, credentials = process_all(cowrie_files)
-  ip_commands = label_sessions_logprecis(ip_commands)
+  if use_logprecis:
+    ip_commands = label_sessions_logprecis(ip_commands)
+  else:
+    print("Skipping LogPrecis")
+    for data in ip_commands.values():
+      data["fingerprints"] = {}
   
   classified_output = {}
   for ip, data in ip_commands.items():

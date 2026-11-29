@@ -7,6 +7,7 @@
 #   hassh.csv        - every SSH fingerprint (hassh): connections, IPs, programs (no IPs)
 #   summary.txt      - overall numbers, telnet exploit attempts (no IPs)
 #   ip_profiles.csv  - one row per attacker IP (contains IPs)
+#   cowrie_per_ip.json - one record per attacker IP, for the join (contains IPs)
 
 import csv
 import gzip
@@ -32,6 +33,7 @@ ip = defaultdict(lambda: {
   "sessions": 0, "first": None, "last": None, "days": set(),
   "protocols": Counter(), "tools": Counter(), "durations": [],
   "login_attempts": 0, "exploit_attempts": 0,
+  "hasshs": Counter(), "cves": Counter(),
 })
 # per SSH program and per fingerprint
 tool_conn, tool_ips = Counter(), defaultdict(set)
@@ -83,7 +85,7 @@ for n, path in enumerate(files, 1):
         h = e.get("hassh", "?")
         hassh_conn[h] += 1
         hassh_ips[h].add(src)
-        # the kex line has no program name: take it from the same session's version line
+        p["hasshs"][h] += 1
         hassh_tools[h][session_version.pop(e.get("session"), "?")] += 1
 
       elif eid in ("cowrie.login.failed", "cowrie.login.success"):
@@ -95,6 +97,7 @@ for n, path in enumerate(files, 1):
         exploit_ips[cve].add(src)
         exploit_dates[cve].append(ts[:10])
         p["exploit_attempts"] += 1
+        p["cves"][cve] += 1
 
   if n % 10 == 0 or n == len(files):
     print(f"  {n}/{len(files)} files read")
@@ -128,6 +131,29 @@ with open(out / "ip_profiles.csv", "w", newline="") as f:
     w.writerow([a, p["sessions"], p["first"], p["last"], len(p["days"]),
                 protos, main_tool, median, p["login_attempts"], p["exploit_attempts"]])
 
+# one record per attacker IP, for the join with the PCAP and Suricata outputs
+records = []
+for a, p in sorted(ip.items(), key=lambda x: -x[1]["sessions"]):
+  main_hassh = p["hasshs"].most_common(1)[0][0] if p["hasshs"] else None
+  records.append({
+    "src_ip": a,
+    "sessions": p["sessions"],
+    "first_seen": p["first"],
+    "last_seen": p["last"],
+    "days_active": len(p["days"]),
+    "protocols": dict(p["protocols"]),
+    "ssh_tool": p["tools"].most_common(1)[0][0] if p["tools"] else None,
+    "hassh": main_hassh,
+    "tool_group_size": len(hassh_ips[main_hassh]) if main_hassh else None,
+    "login_attempts": p["login_attempts"],
+    "exploit_attempts": dict(p["cves"]),
+    "country": None,      # filled in later from AbuseIPDB
+    "abuse_score": None,  # filled in later from AbuseIPDB
+    "skill": None,        # needs logins (cowrie_analysis.py)
+    "fingerprints": {},   # needs logins (LogPrecis)
+  })
+(out / "cowrie_per_ip.json").write_text(json.dumps(records, indent=2))
+
 total_sessions = sum(p["sessions"] for p in ip.values())
 lines = [
   f"Files: {len(files)}",
@@ -153,4 +179,4 @@ lines += ["", "Events:"] + [f"  {c:>10,}  {k}" for k, c in events.most_common()]
 
 (out / "summary.txt").write_text("\n".join(lines) + "\n")
 print("\n".join(lines[:6]))
-print("\nDone. See results/ (ip_profiles.csv contains IPs: keep it local)")
+print("\nDone. See results/ (ip_profiles.csv and cowrie_per_ip.json")

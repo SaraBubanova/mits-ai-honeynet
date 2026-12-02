@@ -20,8 +20,12 @@ def run(cfg):
     day_dir = (cfg.results_dir / "pcaps_by_day").resolve()
     if not day_dir.is_dir() or not any(day_dir.glob("*.pcap")):
         raise MissingInput(f"no day files in {day_dir}. Run pcap_split first.")
-    if shutil.which("tcpdump") is None:
-        raise MissingInput("tcpdump is not installed (only needed for day files over 1 GB)")
+    # tcpdump is only used by split_all_pcaps for day files over 1 GB; smaller files
+    # are just symlinked, so don't require it unless one actually needs splitting.
+    oversized = [f for f in day_dir.glob("*.pcap") if f.stat().st_size > 1024 ** 3]
+    if oversized and shutil.which("tcpdump") is None:
+        raise MissingInput("tcpdump is not installed, needed to split day file(s) over 1 GB: "
+                           + ", ".join(f.name for f in oversized))
 
     work_dir = (cfg.results_dir / "pcap").resolve()
     work_dir.mkdir(parents=True, exist_ok=True)

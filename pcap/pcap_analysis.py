@@ -1,3 +1,13 @@
+import os as _os
+import sys as _sys
+
+if _sys.platform == "win32":
+  # nfstream's _lib_engine.pyd needs wpcap.dll from Npcap; without admin rights the
+  # installer leaves it in the Npcap subfolder instead of System32 (not on the DLL path).
+  _npcap = _os.path.join(_os.environ.get("WINDIR", r"C:\Windows"), "System32", "Npcap")
+  if _os.path.isdir(_npcap):
+    _os.add_dll_directory(_npcap)
+
 from nfstream import NFStreamer
 from pathlib import Path
 import pandas as pd
@@ -9,7 +19,10 @@ PORTS = [22, 23, 80, 10110]
 MAX_PCAP_SIZE_GB = 1
 SPLIT_DIR = Path("preprocessed_pcaps")
 DAY_DIR = Path("pcaps_by_day")  # output of the day splitter, input of the size splitter
-MAX_WORKERS = 3
+# Each worker spawns its own NFStream process, so worker count x2 is how many
+# Python processes run at once. Lower it (PCAP_MAX_WORKERS=1) on machines with
+# little RAM or a nearly full system disk (pagefile cannot grow -> DLL load fails).
+MAX_WORKERS = int(_os.environ.get("PCAP_MAX_WORKERS", "3"))
 
 def get_clean_stem(file_path):
   parts = file_path.name.split(".pcap")
@@ -67,7 +80,12 @@ def split_all_pcaps(pcap_dir):
 
     else:
       print("No splitting needed")
-      (chunk_dir / f"{clean_stem}.pcap").symlink_to(pcap_file.resolve())
+      link = chunk_dir / f"{clean_stem}.pcap"
+      try:
+        link.symlink_to(pcap_file.resolve())
+      except OSError:
+        # Windows without symlink privilege (WinError 1314): copy the file instead
+        shutil.copy2(pcap_file, link)
 
   print("\nSplitting complete")
 

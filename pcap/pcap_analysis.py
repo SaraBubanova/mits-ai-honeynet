@@ -22,7 +22,7 @@ DAY_DIR = Path("pcaps_by_day")  # output of the day splitter, input of the size 
 # Each worker spawns its own NFStream process, so worker count x2 is how many
 # Python processes run at once. Lower it (PCAP_MAX_WORKERS=1) on machines with
 # little RAM or a nearly full system disk (pagefile cannot grow -> DLL load fails).
-MAX_WORKERS = int(_os.environ.get("PCAP_MAX_WORKERS", "3"))
+MAX_WORKERS = int(_os.environ.get("PCAP_MAX_WORKERS", "1"))
 
 def get_clean_stem(file_path):
   parts = file_path.name.split(".pcap")

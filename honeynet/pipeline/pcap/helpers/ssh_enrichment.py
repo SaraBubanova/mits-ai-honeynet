@@ -42,6 +42,7 @@ def run_zeek(pcap_path, tmp_dir):
     subprocess.run(
       [
         "zeek",
+        "-C",  # ignore bad checksums (offload), else Zeek drops the packets
         "-r", str(pcap_path),
         "local",
         f"Log::default_logdir={tmp_dir}"
@@ -69,6 +70,7 @@ def run_zeek(pcap_path, tmp_dir):
       subprocess.run(
         [
           "zeek",
+          "-C",  # ignore bad checksums (offload), else Zeek drops the packets
           "-r", str(fixed_pcap),
           "local",
           f"Log::default_logdir={tmp_dir}"

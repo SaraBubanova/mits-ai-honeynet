@@ -1,4 +1,4 @@
-"""LLM steps that sit on top of the Suricata, Cowrie and PCAP analysis scripts."""
+"""LLM pipeline for the Suricata, Cowrie and PCAP analysis."""
 
 import os as _os
 import sys as _sys

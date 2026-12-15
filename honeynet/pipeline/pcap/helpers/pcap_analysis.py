@@ -196,7 +196,7 @@ def merge_and_sort_all():
 if __name__ == "__main__":
   # Only needed when this file is run on its own. The honeynet GUI runs the day split
   # as its own step (pcap_split) and imports the functions above instead.
-  from pcap_splitter_script.split_pcaps_by_day import split_by_day
+  from .split_pcaps_by_day import split_by_day
 
   Path("results").mkdir(parents=True, exist_ok=True)
   # Local Folder vs External Volume

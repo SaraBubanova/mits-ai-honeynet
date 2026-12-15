@@ -9,9 +9,8 @@ runs them from inside <results>/pcap/. His worker processes inherit that folder.
 """
 import os
 import shutil
-import sys
 
-from ..config import REPO_ROOT, MissingInput
+from ...config import MissingInput
 
 NAME = "pcap_flows"
 
@@ -20,18 +19,17 @@ def run(cfg):
     day_dir = (cfg.results_dir / "pcaps_by_day").resolve()
     if not day_dir.is_dir() or not any(day_dir.glob("*.pcap")):
         raise MissingInput(f"no day files in {day_dir}. Run pcap_split first.")
-    # tcpdump is only used by split_all_pcaps for day files over 1 GB; smaller files
-    # are just symlinked, so don't require it unless one actually needs splitting.
-    oversized = [f for f in day_dir.glob("*.pcap") if f.stat().st_size > 1024 ** 3]
-    if oversized and shutil.which("tcpdump") is None:
-        raise MissingInput("tcpdump is not installed, needed to split day file(s) over 1 GB: "
-                           + ", ".join(f.name for f in oversized))
-
     work_dir = (cfg.results_dir / "pcap").resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    sys.path.insert(0, str(REPO_ROOT / "pcap"))
-    import pcap_analysis as pa
+    from .helpers import pcap_analysis as pa
+
+    # tcpdump is only used to cut up big day files, so only insist on it when there is one
+    limit = pa.MAX_PCAP_SIZE_GB * 1024 ** 3
+    big = [f.name for f in day_dir.glob("*.pcap") if f.stat().st_size > limit]
+    if big and shutil.which("tcpdump") is None:
+        raise MissingInput(f"tcpdump is not installed, and it is needed to split {len(big)} day file(s) "
+                           f"over {pa.MAX_PCAP_SIZE_GB} GB: {', '.join(sorted(big))}")
 
     old_cwd = os.getcwd()
     os.chdir(work_dir)

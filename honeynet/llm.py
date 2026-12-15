@@ -4,13 +4,15 @@ Any OpenAI-compatible chat API. Settings come from the environment or a .env fil
     LLM_BASE_URL   e.g. https://api.example.com/v1
     LLM_API_KEY
     LLM_MODEL      (LLM_MODEL_<STEP> overrides it for one step, e.g. LLM_MODEL_PCAP_VERDICT)
+    LLM_TIMEOUT    seconds to wait for one reply (default 600). Slow hosted models need it.
 
 Uses only the standard library, so there is nothing extra to install.
-TODO: retries, a disk cache, and a tool-using agent loop (run_agent).
+Retries 429/5xx a few times. TODO: a disk cache, and a tool-using agent loop (run_agent).
 """
 import json
 import os
 import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -30,6 +32,10 @@ def _ssl_context():
         return ssl.create_default_context(cafile=certifi.where())
     except ImportError:
         return None
+
+
+RETRIES = 3
+RETRY_CODES = {429, 500, 502, 503, 504}
 
 
 def model_for(step):
@@ -65,8 +71,9 @@ def check(step="pcap_verdict"):
     return True
 
 
-def chat(step, system, user, timeout=300):
+def chat(step, system, user, timeout=None):
     """Send one system+user message, return the model's text reply."""
+    timeout = timeout or float(os.getenv("LLM_TIMEOUT", "600"))
     url = os.environ["LLM_BASE_URL"].rstrip("/")
     if not url.endswith("/chat/completions"):  # accept either the base URL or the full endpoint
         url += "/chat/completions"
@@ -79,5 +86,14 @@ def chat(step, system, user, timeout=300):
         url, data=body,
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {os.environ['LLM_API_KEY']}"})
-    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
-        return json.load(resp)["choices"][0]["message"]["content"]
+    for attempt in range(RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+                return json.load(resp)["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            # 429 and 5xx are usually temporary (rate limit, overloaded provider); anything else is our mistake
+            if e.code not in RETRY_CODES or attempt == RETRIES:
+                raise
+            wait = 5 * 3 ** attempt  # 5s, 15s, 45s
+            print(f"LLM returned HTTP {e.code}, retrying in {wait}s ({attempt + 1}/{RETRIES})", flush=True)
+            time.sleep(wait)

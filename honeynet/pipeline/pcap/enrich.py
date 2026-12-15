@@ -10,11 +10,10 @@ Like pcap_flows, this runs Jesus's code from inside <results>/pcap/ because his 
 """
 import os
 import shutil
-import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-from ..config import REPO_ROOT, MissingInput
+from ...config import MissingInput
 
 NAME = "pcap_enrich"
 
@@ -65,9 +64,7 @@ def run(cfg):
     if shutil.which("editcap") is None:
         print("note: editcap not found, truncated pcaps cannot be repaired (install Wireshark)")
 
-    sys.path.insert(0, str(REPO_ROOT / "pcap"))
-    import ssh_enrichment
-    import http_enrichment
+    from .helpers import ssh_enrichment, http_enrichment
 
     old_cwd = os.getcwd()
     os.chdir(work_dir)

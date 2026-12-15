@@ -1,25 +1,318 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Verdict",
-  "description": "One conclusion about one entity (IP address, flow cluster, ...) from one step. PRELIMINARY: the optional fields are suggestions, to be settled with the team.",
+  "description": "One conclusion about one entity (a flow cluster, i.e. flows that behave alike; or an IP address) from one step. PRELIMINARY: the optional fields are suggestions, to be settled with the team. Everything beyond the required fields is optional, so older verdicts stay valid.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["source", "model", "entity_type", "entity_id", "label", "severity", "confidence", "summary", "evidence"],
+  "required": [
+    "source",
+    "model",
+    "entity_type",
+    "entity_id",
+    "label",
+    "severity",
+    "confidence",
+    "summary",
+    "evidence"
+  ],
   "properties": {
-    "source":      {"type": "string", "enum": ["suricata", "cowrie", "pcap"]},
-    "model":       {"type": "string", "description": "LLM name, or 'none' for a stats-only verdict nobody reviewed"},
-    "entity_type": {"type": "string", "enum": ["ip", "flow_cluster"]},
-    "entity_id":   {"type": "string"},
-    "label":       {"type": "string"},
-    "severity":    {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
-    "confidence":  {"type": "number", "minimum": 0, "maximum": 1},
-    "summary":     {"type": "string"},
-    "evidence":    {"type": "array", "items": {"type": "string"}},
-
-    "verdict":             {"type": "string", "enum": ["benign", "suspicious", "malicious"]},
-    "recommended_actions": {"type": "array", "items": {"type": "string"}},
-    "first_seen":          {"type": "string", "description": "ISO 8601, UTC"},
-    "last_seen":           {"type": "string", "description": "ISO 8601, UTC"},
-    "event_count":         {"type": "integer", "minimum": 0, "description": "flows / sessions / alerts behind this verdict"}
+    "source": {
+      "type": "string",
+      "enum": [
+        "suricata",
+        "cowrie",
+        "pcap"
+      ]
+    },
+    "model": {
+      "type": "string",
+      "description": "LLM name, or 'none' for a stats-only verdict nobody reviewed"
+    },
+    "entity_type": {
+      "type": "string",
+      "enum": [
+        "ip",
+        "flow_cluster"
+      ]
+    },
+    "entity_id": {
+      "type": "string",
+      "description": "For flow_cluster: <port><cluster> id such as port22_cluster04 ('port22_unclustered' for the rare-flow group). For ip: the address."
+    },
+    "label": {
+      "type": "string",
+      "description": "Short human-readable name, e.g. 'Compromised host: Muhstik bot scanning SSH'"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "summary": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "array",
+      "description": "Plain strings, or objects that point at the data behind a claim (see below). Prefer objects.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "claim"
+            ],
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string",
+                "enum": [
+                  "zeek",
+                  "suricata",
+                  "tshark",
+                  "rita",
+                  "nfstream",
+                  "cowrie",
+                  "manual"
+                ]
+              },
+              "ref": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Zeek uids, Community IDs, Suricata signature ids or row ids that a reviewer can look up"
+              },
+              "strength": {
+                "type": "string",
+                "enum": [
+                  "weak",
+                  "moderate",
+                  "strong"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "benign",
+        "suspicious",
+        "malicious"
+      ]
+    },
+    "recommended_actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "first_seen": {
+      "type": "string",
+      "description": "ISO 8601, UTC"
+    },
+    "last_seen": {
+      "type": "string",
+      "description": "ISO 8601, UTC"
+    },
+    "event_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "flows / sessions / alerts behind this verdict"
+    },
+    "behaviours": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Everything the entity was seen doing. Use these values so verdicts can be counted and compared; put anything else in the summary.",
+      "items": {
+        "type": "string",
+        "enum": [
+          "port_scan",
+          "ssh_scan",
+          "ssh_bruteforce",
+          "telnet_bruteforce",
+          "web_scan",
+          "exploit_attempt",
+          "login_success",
+          "command_execution",
+          "file_download",
+          "malware_drop",
+          "c2_irc",
+          "c2_http",
+          "beaconing",
+          "reconnect_loop",
+          "ddos_tasking",
+          "ddos_traffic",
+          "dns_tunnelling",
+          "lateral_movement",
+          "exfiltration",
+          "normal_service",
+          "unknown_encrypted_channel"
+        ]
+      }
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "attacker",
+        "compromised_host",
+        "victim",
+        "scanner_or_researcher",
+        "benign",
+        "unknown"
+      ],
+      "description": "What the entity is in this story. compromised_host = our own or monitored machine acting under an attacker's control, e.g. a bot scanning outwards."
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "inbound",
+        "outbound",
+        "both",
+        "unknown"
+      ],
+      "description": "Which way the main activity went relative to the monitored network"
+    },
+    "compromise_status": {
+      "type": "string",
+      "enum": [
+        "none",
+        "attempted",
+        "confirmed",
+        "unknown"
+      ],
+      "description": "Was something broken into? Use 'unknown' when the data cannot tell (e.g. encrypted SSH after login). 'unknown' is not 'none'."
+    },
+    "stages": {
+      "type": "array",
+      "description": "Attack chain steps in time order. Each is mapped to an ATT&CK tactic by hand or by the model and points at its evidence.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tactic",
+          "description"
+        ],
+        "properties": {
+          "tactic": {
+            "type": "string",
+            "description": "ATT&CK tactic id, e.g. TA0043 (reconnaissance), TA0006 (credential access), TA0001 (initial access), TA0011 (command and control)"
+          },
+          "technique": {
+            "type": "string",
+            "description": "ATT&CK technique id if known, e.g. T1110"
+          },
+          "description": {
+            "type": "string"
+          },
+          "first_seen": {
+            "type": "string",
+            "description": "ISO 8601, UTC"
+          },
+          "last_seen": {
+            "type": "string",
+            "description": "ISO 8601, UTC"
+          },
+          "ref": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Zeek uids, Community IDs or signature ids for this stage"
+          }
+        }
+      }
+    },
+    "indicators": {
+      "type": "array",
+      "description": "IOCs. Defang IPs and domains (1[.]2[.]3[.]4) so they are not clickable.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "ip",
+              "domain",
+              "port",
+              "url",
+              "hash",
+              "ja3",
+              "hassh",
+              "ssh_banner",
+              "user_agent",
+              "suricata_sid",
+              "irc_channel",
+              "other"
+            ]
+          },
+          "value": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "related_entities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Other entity_ids this one talked to or was part of the same incident as"
+    },
+    "data_gaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What this data cannot show, e.g. 'SSH payload is encrypted, commands after login are not visible'"
+    },
+    "members": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Who is in this entity. Filled in by the code, never by the model (the model is not shown addresses). Raw addresses: defang before pasting into reports.",
+      "properties": {
+        "source_ip_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "destination_ip_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "top_source_ips": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "source address -> number of flows in this entity"
+        }
+      }
+    }
   }
 }

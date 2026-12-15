@@ -1,4 +1,4 @@
-"""Settings shared by all steps: where inputs come from and where results go."""
+"""Settings shared by all pipeline steps: where inputs come from and where results go."""
 from dataclasses import dataclass
 from pathlib import Path
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 eve.json (streamed) -> alert filter -> aggregate (+CVEs) -> summary -> Ollama verdict
 Output: honeynet/results/verdicts/suricata.json (overwritten each run)
@@ -53,7 +52,7 @@ RULE_CATALOGUE = {
     1000027: "Cowrie Telnet: >=5 SYNs from one source in 60s (brute-force/scan behaviour)",
 }
 
-CVE_RE = re.compile(r"CVE[-_](\d{4})[-_](\d{4,})", re.I)
+CVE_RE = re.compile(r"CVE[-_](\d{4})[-_](\d{4,})", re.IGNORECASE)
 CVE_META_RE = re.compile(r"(\d{4})[_-](\d{4,})")
 
 QUICK_MATCH = (b'"event_type":"alert"', b'"event_type": "alert"')
@@ -92,7 +91,7 @@ class Aggregator:
             m = CVE_META_RE.search(str(v))
             if m:
                 found.add(f"CVE-{m.group(1)}-{m.group(2)}")
-        for ref in alert.get("references", []) or []: 
+        for ref in alert.get("references", []) or []:
             for m in CVE_RE.finditer(str(ref)):
                 found.add(f"CVE-{m.group(1)}-{m.group(2)}")
         return found
@@ -110,7 +109,7 @@ class Aggregator:
                 self.first_ts = ts
             if self.last_ts is None or ts > self.last_ts:
                 self.last_ts = ts
-            self.by_hour[ts[:13]] += 1 
+            self.by_hour[ts[:13]] += 1
 
         self.by_sid[sid] += 1
         self.sig_names[sid] = a.get("signature", "")
@@ -253,7 +252,7 @@ def ask_llm(summary, model, host, num_ctx, timeout):
     r.raise_for_status()
     content = r.json()["message"]["content"]
     # strip any <think> block just in case
-    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
     try:
         return json.loads(content)
     except json.JSONDecodeError:

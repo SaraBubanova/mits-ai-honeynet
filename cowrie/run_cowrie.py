@@ -1,4 +1,4 @@
-# Runs the whole Cowrie part and writes one file for the team: results/cowrie_per_ip.json
+# Runs the whole Cowrie part and writes one file for the team: cowrie_per_ip.json
 # Run it from your output folder and give the folder with the cowrie logs
 # (without a folder it uses the current one).
 # usage: python3 <path>/run_cowrie.py <folder with cowrie logs>
@@ -7,6 +7,11 @@
 #   2. cowrie_analysis.py     IPs that typed commands: bot/script kiddie + LogPrecis fingerprints
 #   3. cowrie_abuseipdb.py    abuse score and country
 #   4. merge                  skill and fingerprints into cowrie_per_ip.json
+#
+# Output (in the folder you run from):
+#   cowrie_per_ip.json   the one file for the team (contains IPs, keep local)
+#   summary.txt          all numbers for reports, no IPs
+#   work/                files the steps pass on, and the AbuseIPDB cache
 
 import json
 import subprocess
@@ -25,19 +30,19 @@ run("cowrie_analysis.py")
 run("cowrie_abuseipdb.py")
 
 # put skill and fingerprints into the per-IP file
-path = Path("results/cowrie_per_ip.json")
+path = Path("cowrie_per_ip.json")
 records = json.loads(path.read_text())
-classified = json.loads(Path("results/ip_classification.json").read_text())
+classified = json.loads(Path("work/ip_classification.json").read_text())
 for r in records:
   c = classified.get(r["src_ip"])
   if c:
     r["skill"] = c["skill"].split(":")[0]
     r["fingerprints"] = c["fingerprints"]
 path.write_text(json.dumps(records, indent=2))
-print(f"\nDone: results/cowrie_per_ip.json, {len(records)} IPs, {sum(1 for r in records if r['skill'])} with a skill label")
+print(f"\nDone: cowrie_per_ip.json, {len(records)} IPs, {sum(1 for r in records if r['skill'])} with a skill label")
 
 # warn if some IPs with commands have no AbuseIPDB result yet (daily limit, or no key)
-cache_path = Path("results/abuseipdb_cache.json")
+cache_path = Path("work/abuseipdb_cache.json")
 cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
 missing = [ip for ip in classified if ip not in cache]
 if missing:

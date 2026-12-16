@@ -18,7 +18,12 @@ MAX_WORKERS = 4
 load_dotenv(find_dotenv())
 
 ABUSEIPDB_KEY  = os.getenv("ABUSEIPDB_KEY", "none")
-ABUSEIPDB_CACHE = Path("results/abuseipdb_cache.json")
+# Output (in the folder you run from):
+#   cowrie_per_ip.json  the one file for the team (made by cowrie_connections.py)
+#   summary.txt         all numbers for reports, no IPs
+#   work/               files the steps pass on, and the AbuseIPDB cache
+WORK = Path("work")
+ABUSEIPDB_CACHE = WORK / "abuseipdb_cache.json"
 ABUSEIPDB_ATTEMPTS = 1000 # Maximum of 1000 with the free subscription
 API_URL = "https://api.abuseipdb.com/api/v2/check"
 
@@ -107,6 +112,24 @@ def open_log(path):
   if str(path).endswith(".gz"):
     return gzip.open(path, "rt", errors="replace")
   return open(path, "r", errors="replace")
+
+# All cowrie log files in a folder (also in subfolders), never our own output files
+def find_logs(folder):
+  return sorted(p for p in Path(folder).rglob("cowrie*.json*")
+                if p.name != "cowrie_per_ip.json" and not {"results", "work"} & set(p.parts))
+
+# Writes one section of summary.txt and keeps the other sections.
+# IPs are masked, so summary.txt is safe to share.
+def write_summary_section(title, lines):
+  path = Path("summary.txt")
+  sections = {}
+  if path.exists():
+    for block in re.split(r"(?m)^(?=== )", path.read_text()):
+      if block.strip():
+        sections[block.splitlines()[0]] = block.rstrip() + "\n\n"
+  text = "\n".join([f"== {title} =="] + lines)
+  sections[f"== {title} =="] = re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])", "x.x.x.x", text) + "\n\n"
+  path.write_text("".join(sections.values()))
 
 def load_cache():
   if ABUSEIPDB_CACHE.exists():
@@ -359,13 +382,9 @@ def process_all(cowrie_files):
       except Exception as e:
         print(f"Failed Credential {f.name}: {e}")
 
-  # Enrich data before exporting to store in session_per_ip.json
   ip_data = enrich_with_abuseipdb(ip_data)
-  # JSON export (same as before)
-  out = Path("results")
-  out.mkdir(exist_ok=True)
-  (out / 'session_per_ip.json').write_text(json.dumps(ip_data, indent=2))
-  (out / 'credentials_per_session.json').write_text(json.dumps(cred_data, indent=2))
+  # session_per_ip.json and credentials_per_session.json are no longer written:
+  # nothing reads them, they get big with more days, and they hold passwords
 
   print(f"Total unique IPs: {len(ip_data)}")
   print(f"Total login attempts: {sum(len(s) for s in cred_data.values())}")
@@ -616,8 +635,7 @@ if __name__ == "__main__":
   args = [a for a in sys.argv[1:] if not a.startswith("--")]
   use_logprecis = "--no-logprecis" not in sys.argv
   input_folder = args[0] if args else "samples"
-  # skip results/ so our own output files are never read as logs
-  cowrie_files = sorted(p for p in Path(input_folder).rglob("cowrie*.json*") if "results" not in p.parts)
+  cowrie_files = find_logs(input_folder)
   print(f"{len(cowrie_files)} files to process\n")
 
   ip_commands, credentials = process_all(cowrie_files)
@@ -652,23 +670,12 @@ if __name__ == "__main__":
       "fingerprints": dict(Counter(data["fingerprints"].values())),
     }
 
-  out = Path("results")
-  out.mkdir(exist_ok=True)
+  WORK.mkdir(exist_ok=True)
 
-  (out / "ip_classification.json").write_text(json.dumps(classified_output, indent=2))
+  (WORK / "ip_classification.json").write_text(json.dumps(classified_output, indent=2))
 
   skill_counts = Counter(d['skill'] for d in classified_output.values())
   total = sum(skill_counts.values())
-
-  summary = {
-    "total_ips": total,
-    "by_skill": {
-      skill: {"count": count, "pct": round(100 * count / total, 2)}
-      for skill, count in skill_counts.most_common()
-    }
-  }
-
-  (out / "ip_classification_summary.json").write_text(json.dumps(summary, indent=2))
 
   # most common fingerprints over all sessions, and per skill level
   fp_counts = Counter(fp for d in ip_commands.values() for fp in d["fingerprints"].values())
@@ -676,12 +683,14 @@ if __name__ == "__main__":
   for ip, d in classified_output.items():
     skill = d["skill"].split(":")[0]
     fp_by_skill.setdefault(skill, Counter()).update(d["fingerprints"])
-  fingerprint_summary = {
-    "total_sessions": sum(fp_counts.values()),
-    "fingerprints": fp_counts.most_common(),
-    "by_skill": {s: c.most_common(10) for s, c in fp_by_skill.items()},
-  }
-  (out / "fingerprint_summary.json").write_text(json.dumps(fingerprint_summary, indent=2))
+
+  lines = [f"IPs that typed commands (classified): {total}"]
+  lines += [f"  {skill}: {count} ({100*count/total:.1f}%)" for skill, count in skill_counts.most_common()]
+  lines += ["", f"Fingerprints (LogPrecis + correction rules), {sum(fp_counts.values()):,} sessions:"]
+  lines += [f"  {n:>7,}  {fp}" for fp, n in fp_counts.most_common()]
+  for skill, c in fp_by_skill.items():
+    lines += ["", f"Top fingerprints for {skill}:"] + [f"  {n:>7,}  {fp}" for fp, n in c.most_common(5)]
+  write_summary_section("Sessions (bot rules + LogPrecis)", lines)
 
   print("\nMost common fingerprints:")
   for fp, n in fp_counts.most_common(10):

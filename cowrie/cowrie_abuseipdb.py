@@ -1,5 +1,5 @@
-# Fill in country and abuse_score in results/cowrie_per_ip.json with AbuseIPDB
-# Run it from the same folder as cowrie_connections.py (the one with results/); run_cowrie.py does this.
+# Fill in country and abuse_score in cowrie_per_ip.json with AbuseIPDB
+# Run it from the same folder as cowrie_connections.py; run_cowrie.py does this.
 # usage: python3 <path>/cowrie_abuseipdb.py
 #
 # With 900 IPs or fewer it looks up all of them. With more, only the ones that matter most
@@ -18,7 +18,7 @@ from cowrie_analysis import (query_abuseipdb, load_cache, save_cache,
 BUSY_SESSIONS = 1000
 SMALL_GROUP = 10
 
-path = Path("results/cowrie_per_ip.json")
+path = Path("cowrie_per_ip.json")
 records = json.loads(path.read_text())
 
 # small dataset: look up every IP; big dataset: only the ones that matter most

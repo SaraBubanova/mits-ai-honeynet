@@ -2,18 +2,17 @@
 # Step 1 of the pipeline: works for every IP, also the ones that never logged in.
 # usage: python3 <path>/cowrie_connections.py <folder with cowrie logs>
 #
-# Writes to results/ in the current folder:
-#   tools.csv        - every SSH program: connections and number of different IPs (no IPs)
-#   hassh.csv        - every SSH fingerprint (hassh): connections, IPs, programs (no IPs)
-#   summary.txt      - overall numbers, telnet exploit attempts (no IPs)
-#   cowrie_per_ip.json - one record per attacker IP, for the team (contains IPs, keep local)
+# Writes in the current folder:
+#   cowrie_per_ip.json  - one record per attacker IP, for the team (contains IPs, keep local)
+#   summary.txt         - the "Connections" section: overall numbers, SSH tools,
+#                         SSH fingerprints (hassh), telnet exploit attempts (no IPs)
 
-import csv
 import gzip
 import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+from cowrie_analysis import find_logs, write_summary_section
 
 
 def open_log(path):
@@ -24,8 +23,7 @@ def open_log(path):
 
 
 folder = sys.argv[1] if len(sys.argv) > 1 else "."
-# same files as cowrie_analysis.py: also in subfolders, never our own results/
-files = sorted(p for p in Path(folder).rglob("cowrie*.json*") if "results" not in p.parts)
+files = find_logs(folder)  # same files as cowrie_analysis.py
 print(f"{len(files)} files to process")
 
 # per IP
@@ -103,22 +101,6 @@ for n, path in enumerate(files, 1):
   if n % 10 == 0 or n == len(files):
     print(f"  {n}/{len(files)} files read")
 
-out = Path("results")
-out.mkdir(exist_ok=True)
-
-with open(out / "tools.csv", "w", newline="") as f:
-  w = csv.writer(f)
-  w.writerow(["ssh_program", "connections", "different_ips", "connections_per_ip"])
-  for v, c in tool_conn.most_common():
-    w.writerow([v, c, len(tool_ips[v]), round(c / len(tool_ips[v]), 1)])
-
-with open(out / "hassh.csv", "w", newline="") as f:
-  w = csv.writer(f)
-  w.writerow(["hassh", "connections", "different_ips", "main_programs"])
-  for h, c in hassh_conn.most_common():
-    progs = "; ".join(f"{t} ({k})" for t, k in hassh_tools[h].most_common(3))
-    w.writerow([h, c, len(hassh_ips[h]), progs])
-
 # one record per attacker IP, for the join with the PCAP and Suricata outputs
 records = []
 for a, p in sorted(ip.items(), key=lambda x: -x[1]["sessions"]):
@@ -140,7 +122,7 @@ for a, p in sorted(ip.items(), key=lambda x: -x[1]["sessions"]):
     "skill": None,        # needs logins (cowrie_analysis.py)
     "fingerprints": {},   # needs logins (LogPrecis)
   })
-(out / "cowrie_per_ip.json").write_text(json.dumps(records, indent=2))
+Path("cowrie_per_ip.json").write_text(json.dumps(records, indent=2))
 
 total_sessions = sum(p["sessions"] for p in ip.values())
 lines = [
@@ -165,6 +147,14 @@ for cve, c in exploits.most_common():
                f"first {dates[0]}, last {dates[-1]}")
 lines += ["", "Events:"] + [f"  {c:>10,}  {k}" for k, c in events.most_common()]
 
-(out / "summary.txt").write_text("\n".join(lines) + "\n")
+lines += ["", "SSH programs (top 20): connections, different IPs"]
+for v, c in tool_conn.most_common(20):
+  lines.append(f"  {c:>8,}  {len(tool_ips[v]):>6,}  {v}")
+lines += ["", "SSH fingerprints / hassh (top 20): connections, different IPs, main programs"]
+for h, c in hassh_conn.most_common(20):
+  progs = "; ".join(f"{t} ({k})" for t, k in hassh_tools[h].most_common(3))
+  lines.append(f"  {c:>8,}  {len(hassh_ips[h]):>6,}  {h}  {progs}")
+
+write_summary_section("Connections", lines)
 print("\n".join(lines[:6]))
-print("\nDone. See results/ (cowrie_per_ip.json contains IPs: keep it local)")
+print("\nDone: cowrie_per_ip.json (contains IPs: keep it local) and summary.txt")

@@ -10,13 +10,13 @@ import sys
 import random
 from pathlib import Path
 from transformers import pipeline
-from cowrie_analysis import session_by_ip, normalise_command, merge_ip, fix_tactics
+from cowrie_analysis import session_by_ip, normalise_command, merge_ip, fix_tactics, find_logs
 
 folder = sys.argv[1]
 n = int(sys.argv[2]) if len(sys.argv) > 2 else 15
 
 ip_data = {}
-for f in sorted(p for p in Path(folder).rglob("cowrie*.json*") if "results" not in p.parts):
+for f in find_logs(folder):
     merge_ip(ip_data, session_by_ip(f))
 
 # unique command texts only, so 189 identical bot sessions count once

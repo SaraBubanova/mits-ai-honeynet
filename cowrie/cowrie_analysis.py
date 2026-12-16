@@ -119,6 +119,10 @@ def normalise_command(cmd):
 
   # Normalise ssh public keys injection
   cmd = re.sub(r'ssh-rsa\s+\S+', 'ssh-rsa REDACTED', cmd)
+
+  # Remove random parts that bots change every session (ids like check_f10c06b9..., sums like $((892*731+17)))
+  cmd = re.sub(r'[0-9a-f]{16,}', 'RANDOM', cmd)
+  cmd = re.sub(r'\$\(\(\d+\*\d+\+\d+\)\)', '$((MATH))', cmd)
   return cmd
 
 class DailyLimitReached(Exception):
@@ -383,6 +387,22 @@ def run_prefixspan(ip_commands, min_support_pct, normalise):
   patterns.sort(key=lambda x: x[0], reverse=True)
   return patterns, n
 
+# Corrections for patterns found in the spot check (Dec 2026)
+def fix_tactics(tactics, text):
+  # the kill -9 loop kills other malware: LogPrecis calls it Persistence, it is Impact
+  # (only if nothing in the session shows a way to stay)
+  stays = any(s in text for s in ["authorized_keys", "crontab", "/etc/rc", ".bashrc", "systemctl enable", "useradd"])
+  if "kill -9" in text and not stays:
+    tactics = [t for t in tactics if t != "Persistence"]
+    if "Impact" not in tactics:
+      tactics.append("Impact")
+  # adding an SSH key = coming back later
+  if "authorized_keys" in text and "Persistence" not in tactics:    tactics.append("Persistence")
+  # flushing the firewall
+  if "iptables -F" in text and "Defense Evasion" not in tactics:
+    tactics.append("Defense Evasion")
+  return tactics
+
 # LogPrecis (Boffa et al., 2024): labels each session with MITRE ATT&CK tactics.
 # The fingerprint is the order of tactics in a session, e.g. "Discovery -> Execution".
 def label_sessions_logprecis(ip_commands):
@@ -400,6 +420,7 @@ def label_sessions_logprecis(ip_commands):
     for sid, commands in data["sessions"].items():
       text = " ; ".join(normalise_command(cmd) for _, cmd in commands)[:1000]
       tactics = [t["entity_group"] for t in model(text)]
+      tactics = fix_tactics(tactics, " ; ".join(cmd for _, cmd in commands))
       data["fingerprints"][sid] = " -> ".join(dict.fromkeys(tactics))
       done += 1
       if done % 100 == 0:

@@ -269,7 +269,11 @@ def session_by_ip(file_path):
           elif eventid == 'cowrie.session.closed':
             time = session_timing.setdefault(session, {})
             time.setdefault('end', timestamp)
-            time['duration_seconds'] = event.get('duration')
+            # older Cowrie: "duration" in seconds, newer Cowrie: "duration_ms" in milliseconds
+            if event.get('duration') is not None:
+              time['duration_seconds'] = float(event['duration'])
+            elif event.get('duration_ms') is not None:
+              time['duration_seconds'] = event['duration_ms'] / 1000
 
         if eventid not in ('cowrie.command.input', 'cowrie.command.failed'):
           continue

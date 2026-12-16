@@ -4,3 +4,4 @@ nfstream
 python-dotenv
 prefixspan
 requests
+orjson

@@ -1,13 +1,12 @@
 # Connection-level analysis of Cowrie logs
-# For logs where (almost) nobody logged in, so there are no commands to analyse.
+# Step 1 of the pipeline: works for every IP, also the ones that never logged in.
 # usage: python3 <path>/cowrie_connections.py <folder with cowrie logs>
 #
 # Writes to results/ in the current folder:
 #   tools.csv        - every SSH program: connections and number of different IPs (no IPs)
 #   hassh.csv        - every SSH fingerprint (hassh): connections, IPs, programs (no IPs)
 #   summary.txt      - overall numbers, telnet exploit attempts (no IPs)
-#   ip_profiles.csv  - one row per attacker IP (contains IPs)
-#   cowrie_per_ip.json - one record per attacker IP, for the join (contains IPs)
+#   cowrie_per_ip.json - one record per attacker IP, for the team (contains IPs, keep local)
 
 import csv
 import gzip
@@ -25,7 +24,8 @@ def open_log(path):
 
 
 folder = sys.argv[1] if len(sys.argv) > 1 else "."
-files = sorted(Path(folder).glob("cowrie.json*"))
+# same files as cowrie_analysis.py: also in subfolders, never our own results/
+files = sorted(p for p in Path(folder).rglob("cowrie*.json*") if "results" not in p.parts)
 print(f"{len(files)} files to process")
 
 # per IP
@@ -86,6 +86,7 @@ for n, path in enumerate(files, 1):
         hassh_conn[h] += 1
         hassh_ips[h].add(src)
         p["hasshs"][h] += 1
+        # the kex line has no program name: take it from the same session's version line
         hassh_tools[h][session_version.pop(e.get("session"), "?")] += 1
 
       elif eid in ("cowrie.login.failed", "cowrie.login.success"):
@@ -117,19 +118,6 @@ with open(out / "hassh.csv", "w", newline="") as f:
   for h, c in hassh_conn.most_common():
     progs = "; ".join(f"{t} ({k})" for t, k in hassh_tools[h].most_common(3))
     w.writerow([h, c, len(hassh_ips[h]), progs])
-
-with open(out / "ip_profiles.csv", "w", newline="") as f:
-  w = csv.writer(f)
-  w.writerow(["src_ip", "sessions", "first_seen", "last_seen", "days_active",
-              "protocols", "main_ssh_program", "median_duration_s",
-              "login_attempts", "exploit_attempts"])
-  for a, p in sorted(ip.items(), key=lambda x: -x[1]["sessions"]):
-    d = sorted(p["durations"])
-    median = round(d[len(d) // 2], 1) if d else ""
-    main_tool = p["tools"].most_common(1)[0][0] if p["tools"] else ""
-    protos = "; ".join(f"{k} ({v})" for k, v in p["protocols"].most_common())
-    w.writerow([a, p["sessions"], p["first"], p["last"], len(p["days"]),
-                protos, main_tool, median, p["login_attempts"], p["exploit_attempts"]])
 
 # one record per attacker IP, for the join with the PCAP and Suricata outputs
 records = []
@@ -179,4 +167,4 @@ lines += ["", "Events:"] + [f"  {c:>10,}  {k}" for k, c in events.most_common()]
 
 (out / "summary.txt").write_text("\n".join(lines) + "\n")
 print("\n".join(lines[:6]))
-print("\nDone. See results/ (ip_profiles.csv and cowrie_per_ip.json")
+print("\nDone. See results/ (cowrie_per_ip.json contains IPs: keep it local)")

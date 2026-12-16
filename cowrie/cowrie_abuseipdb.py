@@ -1,8 +1,9 @@
 # Fill in country and abuse_score in results/cowrie_per_ip.json with AbuseIPDB
-# Run it from the same folder as cowrie_connections.py.
+# Run it from the same folder as cowrie_connections.py (the one with results/); run_cowrie.py does this.
 # usage: python3 <path>/cowrie_abuseipdb.py
 #
-# Only looks up the IPs that matter most (free plan = 1000 lookups a day):
+# With 900 IPs or fewer it looks up all of them. With more, only the ones that matter most
+# (free plan = 1000 lookups a day):
 #   - busiest IPs (more than BUSY_SESSIONS sessions)
 #   - IPs in small tool groups (fingerprint shared by SMALL_GROUP IPs or fewer)
 #   - IPs that tried a telnet exploit
@@ -20,10 +21,14 @@ SMALL_GROUP = 10
 path = Path("results/cowrie_per_ip.json")
 records = json.loads(path.read_text())
 
-targets = [r for r in records if
-           r["sessions"] > BUSY_SESSIONS
-           or (r["tool_group_size"] is not None and r["tool_group_size"] <= SMALL_GROUP)
-           or r["exploit_attempts"]]
+# small dataset: look up every IP; big dataset: only the ones that matter most
+if len(records) <= 900:
+  targets = records
+else:
+  targets = [r for r in records if
+             r["sessions"] > BUSY_SESSIONS
+             or (r["tool_group_size"] is not None and r["tool_group_size"] <= SMALL_GROUP)
+             or r["exploit_attempts"]]
 print(f"{len(records):,} IPs, {len(targets)} chosen for AbuseIPDB")
 
 if ABUSEIPDB_KEY == "none":

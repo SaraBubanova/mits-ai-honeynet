@@ -13,3 +13,4 @@
 **/.DS_Store
 results/
 cowrie.json*
+__pycache__/

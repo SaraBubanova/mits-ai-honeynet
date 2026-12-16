@@ -1,5 +1,6 @@
 import time
 import os
+import gzip
 import sys
 import json
 import requests
@@ -100,6 +101,12 @@ MIN_COMMANDS_MEANINGFUL = 3
 # Note: no universal empirical threshold exists for these parameters; the values are tunable based session distribution from the Cowrie Logs.
 BOT_MIN_SESSIONS = 5
 BOT_MAX_CMDS_PER_SESSION = 3
+
+# daily log files can be zipped (.gz) or plain
+def open_log(path):
+  if str(path).endswith(".gz"):
+    return gzip.open(path, "rt", errors="replace")
+  return open(path, "r", errors="replace")
 
 def load_cache():
   if ABUSEIPDB_CACHE.exists():
@@ -219,7 +226,7 @@ def session_by_ip(file_path):
   ip_data = {}
   session_timing = {}
   try:
-    with open(file_path, 'r') as f:
+    with open_log(file_path) as f:
       for line in f:
         line = line.strip()
         if not line:
@@ -270,7 +277,7 @@ def credentials_per_session(file_path):
   credentials_data = {}
   
   try:
-    with open(file_path, 'r') as f:
+    with open_log(file_path) as f:
       for line in f:
         line = line.strip()
         if not line:
@@ -397,7 +404,8 @@ def fix_tactics(tactics, text):
     if "Impact" not in tactics:
       tactics.append("Impact")
   # adding an SSH key = coming back later
-  if "authorized_keys" in text and "Persistence" not in tactics:    tactics.append("Persistence")
+  if "authorized_keys" in text and "Persistence" not in tactics:    
+    tactics.append("Persistence")
   # flushing the firewall
   if "iptables -F" in text and "Defense Evasion" not in tactics:
     tactics.append("Defense Evasion")
@@ -405,6 +413,7 @@ def fix_tactics(tactics, text):
 
 # LogPrecis (Boffa et al., 2024): labels each session with MITRE ATT&CK tactics.
 # The fingerprint is the order of tactics in a session, e.g. "Discovery -> Execution".
+# Each different (cleaned) script is labelled once; repeated sessions reuse that answer.
 def label_sessions_logprecis(ip_commands):
   from transformers import pipeline
   model = pipeline(
@@ -415,16 +424,19 @@ def label_sessions_logprecis(ip_commands):
   )
   total = sum(len(d["sessions"]) for d in ip_commands.values())
   done = 0
+  labelled = {}
   for data in ip_commands.values():
     data["fingerprints"] = {}
     for sid, commands in data["sessions"].items():
-      text = " ; ".join(normalise_command(cmd) for _, cmd in commands)[:1000]
-      tactics = [t["entity_group"] for t in model(text)]
-      tactics = fix_tactics(tactics, " ; ".join(cmd for _, cmd in commands))
-      data["fingerprints"][sid] = " -> ".join(dict.fromkeys(tactics))
+      clean = " ; ".join(normalise_command(cmd) for _, cmd in commands)
+      if clean not in labelled:
+        tactics = [t["entity_group"] for t in model(clean[:1000])]
+        labelled[clean] = fix_tactics(tactics, clean)
+      data["fingerprints"][sid] = " -> ".join(dict.fromkeys(labelled[clean]))
       done += 1
       if done % 100 == 0:
         print(f"LogPrecis: {done}/{total} sessions")
+  print(f"LogPrecis ran {len(labelled)} times for {total} sessions")
   return ip_commands
 
 # Chacon et al. (2020) citing Kemppainen et al.: bots are identified through "command timestamp consistency and delay between
@@ -604,7 +616,8 @@ if __name__ == "__main__":
   args = [a for a in sys.argv[1:] if not a.startswith("--")]
   use_logprecis = "--no-logprecis" not in sys.argv
   input_folder = args[0] if args else "samples"
-  cowrie_files = sorted(Path(input_folder).rglob("cowrie*.json*"))
+  # skip results/ so our own output files are never read as logs
+  cowrie_files = sorted(p for p in Path(input_folder).rglob("cowrie*.json*") if "results" not in p.parts)
   print(f"{len(cowrie_files)} files to process\n")
 
   ip_commands, credentials = process_all(cowrie_files)
@@ -705,11 +718,3 @@ if __name__ == "__main__":
   #     for support, pattern in patterns:
   #       pct_sessions = support / n * 100
   #       print(f"\n{pct_sessions:.1f}%): {pattern}", file=f)
-
-  advanced_ips = [ip for ip, d in classified_output.items() if d['skill'].startswith('script')]
-  for ip in advanced_ips[:38]:  # spot check 5
-    sessions = ip_commands[ip]['sessions']
-    for sid, cmds in list(sessions.items())[:1]:
-      print(f"\n{ip} session {sid}:")
-      for ts, cmd in cmds[:10]:
-        print(f"{cmd}")

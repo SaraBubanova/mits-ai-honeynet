@@ -10,7 +10,7 @@ import sys
 import random
 from pathlib import Path
 from transformers import pipeline
-from cowrie_analysis import session_by_ip, normalise_command, merge_ip
+from cowrie_analysis import session_by_ip, normalise_command, merge_ip, fix_tactics   
 
 folder = sys.argv[1]
 n = int(sys.argv[2]) if len(sys.argv) > 2 else 15
@@ -24,7 +24,7 @@ unique = {}
 for data in ip_data.values():
     for sid, cmds in data["sessions"].items():
         text = " ; ".join(normalise_command(c) for _, c in cmds)[:1000]
-        unique.setdefault(text, sid)
+        unique.setdefault(text, " ; ".join(c for _, c in cmds))  
 
 texts = list(unique)
 random.seed(1)
@@ -44,7 +44,8 @@ with open("spotcheck_to_label.csv", "w", newline="") as f1, open("spotcheck_answ
     w2.writerow(["nr", "commands", "logprecis", "lowest_score"])
     for i, text in enumerate(sample, 1):
         tags = model(text)
-        fp = " -> ".join(dict.fromkeys(t["entity_group"] for t in tags))
+        tactics = fix_tactics([t["entity_group"] for t in tags], unique[text])  
+        fp = " -> ".join(dict.fromkeys(tactics))                                 
         low = min((t["score"] for t in tags), default=0)
         w1.writerow([i, text, ""])
         w2.writerow([i, text, fp, f"{low:.2f}"])

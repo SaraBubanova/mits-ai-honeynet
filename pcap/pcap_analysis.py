@@ -1,13 +1,15 @@
-from nfstream import NFStreamer
-from pathlib import Path
-import pandas as pd
-import subprocess
 import shutil
+import subprocess
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+import pandas as pd
+from nfstream import NFStreamer
 
 PORTS = [22, 23, 80, 10110]
 MAX_PCAP_SIZE_GB = 1
 SPLIT_DIR = Path("preprocessed_pcaps")
+DAY_DIR = Path("pcaps_by_day")  # output of the day splitter, input of the size splitter
 MAX_WORKERS = 3
 
 def get_clean_stem(file_path):
@@ -129,7 +131,7 @@ def process_pcap_folder(max_workers=MAX_WORKERS):
         print(f"\nProgress: {completed}/{len(chunks)} completed tasks\n")
 
   if failed:
-    print(f"List of Failed chunks:")
+    print("List of Failed chunks:")
     for chunk, errors in failed:
       print(f"{chunk.name}: {errors}")
   else:
@@ -175,9 +177,21 @@ def merge_and_sort_all():
     merge_and_sort_csvs(port)
 
 if __name__ == "__main__":
+  # Only needed when this file is run on its own. The honeynet GUI runs the day split
+  # as its own step (pcap_split) and imports the functions above instead.
+  from pcap_splitter_script.split_pcaps_by_day import split_by_day
+
   Path("results").mkdir(parents=True, exist_ok=True)
   # Local Folder vs External Volume
-  # split_all_pcaps("samples")
-  split_all_pcaps("/Volumes/New Volume")
+  # RAW_PCAP_DIR = "samples"
+  RAW_PCAP_DIR = "/Volumes/New Volume"
+
+  # Step 1: one pcap per calendar day (UTC), rebuilt on every run
+  if DAY_DIR.exists():
+    shutil.rmtree(DAY_DIR)
+  split_by_day([RAW_PCAP_DIR], DAY_DIR)
+
+  # Step 2: split day files over MAX_PCAP_SIZE_GB into chunks (unchanged from before)
+  split_all_pcaps(DAY_DIR)
   process_pcap_folder()
   merge_and_sort_all()

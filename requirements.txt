@@ -5,3 +5,5 @@ python-dotenv
 prefixspan
 transformers
 torch
+requests
+orjson

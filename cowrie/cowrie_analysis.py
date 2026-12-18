@@ -547,8 +547,8 @@ def classify_skill(data, timing, ici):
     for r in abuse.get("reports", [])
     for cat in r.get("categories", [])
   )
-  known_brute   = 18 in abuse_categories
-  known_malware = 20 in abuse_categories
+  # AbuseIPDB counts as one signal at most, so reputation alone cannot make an IP a bot
+  known_bad = 18 in abuse_categories or 20 in abuse_categories  # reported for brute force or malware
 
   commands_grouped = ' '.join(all_commands)
   if any(sig in commands_grouped for sig in BOTNET_SIGNATURES):
@@ -561,8 +561,9 @@ def classify_skill(data, timing, ici):
   ici_consistent = ici.get('cmd_is_consistent', False)
 
   # Chacon et al. (2020): "detecting the same command executed over separate sessions" is an explicit bot signal.
-  cmd_counts = Counter(normalise_command(cmd) for session in data['sessions'].values() for _, cmd in session)
-  is_cross_session_repeat = any(count >= 2 for count in cmd_counts.values())
+  # count in how many different sessions each command appears (a repeat inside one session does not count)
+  cmd_sessions = Counter(c for session in data['sessions'].values() for c in {normalise_command(cmd) for _, cmd in session})
+  is_cross_session_repeat = any(count >= 2 for count in cmd_sessions.values())
 
   is_repetitive = command_variety < REPETITION_THRESHOLD
   is_volume_bot = (total_sessions >= BOT_MIN_SESSIONS and commands_per_session <= BOT_MAX_CMDS_PER_SESSION)
@@ -576,9 +577,8 @@ def classify_skill(data, timing, ici):
     ici_consistent, # intercommand delays near identical
     is_repetitive, # very low number of unique commands
     is_volume_bot, # many sessions, almost no commands each
-    is_cross_session_repeat, # same command in 3+ separate sessions
-    known_brute, # AbuseIPDB: known bruteforcer
-    known_malware, # AbuseIPDB: known infected host
+    is_cross_session_repeat, # same command in 2+ separate sessions
+    known_bad, # AbuseIPDB: reported for brute force or malware
   ])
   if bot_signals >= 2:
     return "bot"

@@ -29,7 +29,7 @@ from cowrie_analysis import (find_logs, open_log, query_abuseipdb, load_cache, s
 
 DEFAULT_LOGS = HERE.parent / "logs" / "cowrie"
 DEFAULT_OUTPUT = HERE / "results"
-ABUSE_LIMIT = 900            # with this many IPs or fewer, all are looked up on AbuseIPDB
+ABUSE_LIMIT = 900            # with this many active IPs or fewer, all are looked up on AbuseIPDB
 BUSY_SESSIONS = 1000         # with more IPs, only these are looked up:
 SMALL_GROUP = 10             #   busy IPs, IPs in small SSH tool groups, exploit attempts
 MAX_VERDICTS = None          # no limit: every IP that did more than connect gets a verdict
@@ -137,10 +137,13 @@ def abuseipdb(records):
   if ABUSEIPDB_KEY == "none":
     print("No ABUSEIPDB_KEY in .env, skipping AbuseIPDB")
     return
-  if len(records) <= ABUSE_LIMIT:
-    targets = records
+  # only IPs that did more than connect end up in cowrie.json, so only those are worth a lookup
+  active = [r for r in records if r["login_attempts"] or r["exploit_attempts"]
+            or r["proxy_requests"] or r.get("fingerprints")]
+  if len(active) <= ABUSE_LIMIT:
+    targets = active
   else:
-    targets = [r for r in records if r["sessions"] > BUSY_SESSIONS or r["exploit_attempts"]
+    targets = [r for r in active if r["sessions"] > BUSY_SESSIONS or r["exploit_attempts"]
                or (r["tool_group_size"] is not None and r["tool_group_size"] <= SMALL_GROUP)]
   cache = load_cache()
   todo = [r["src_ip"] for r in targets if r["src_ip"] not in cache]

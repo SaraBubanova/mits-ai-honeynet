@@ -14,3 +14,5 @@
 results/
 cowrie.json*
 __pycache__/
+logs/
+cowrie/experiments/

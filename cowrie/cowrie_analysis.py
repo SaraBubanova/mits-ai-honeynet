@@ -18,12 +18,11 @@ MAX_WORKERS = 4
 load_dotenv(find_dotenv())
 
 ABUSEIPDB_KEY  = os.getenv("ABUSEIPDB_KEY", "none")
-# Output (in the folder you run from):
-#   cowrie_per_ip.json  the one file for the team (made by cowrie_connections.py)
-#   summary.txt         all numbers for reports, no IPs
-#   work/               files the steps pass on, and the AbuseIPDB cache
+# Run by run_cowrie.py. Writes work/ip_classification.json, which run_cowrie.py reads and then deletes.
 WORK = Path("work")
-ABUSEIPDB_CACHE = WORK / "abuseipdb_cache.json"
+# The AbuseIPDB cache must survive between runs, so it is kept outside the output folder.
+# On the server the wrapper sets ABUSEIPDB_CACHE (honeynet/results/abuseipdb_cache.json).
+ABUSEIPDB_CACHE = Path(os.getenv("ABUSEIPDB_CACHE") or Path.home() / ".cache" / "honeynet" / "abuseipdb_cache.json")
 ABUSEIPDB_ATTEMPTS = 1000 # Maximum of 1000 with the free subscription
 API_URL = "https://api.abuseipdb.com/api/v2/check"
 
@@ -116,20 +115,7 @@ def open_log(path):
 # All cowrie log files in a folder (also in subfolders), never our own output files
 def find_logs(folder):
   return sorted(p for p in Path(folder).rglob("cowrie*.json*")
-                if p.name != "cowrie_per_ip.json" and not {"results", "work"} & set(p.parts))
-
-# Writes one section of summary.txt and keeps the other sections.
-# IPs are masked, so summary.txt is safe to share.
-def write_summary_section(title, lines):
-  path = Path("summary.txt")
-  sections = {}
-  if path.exists():
-    for block in re.split(r"(?m)^(?=== )", path.read_text()):
-      if block.strip():
-        sections[block.splitlines()[0]] = block.rstrip() + "\n\n"
-  text = "\n".join([f"== {title} =="] + lines)
-  sections[f"== {title} =="] = re.sub(r"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])", "x.x.x.x", text) + "\n\n"
-  path.write_text("".join(sections.values()))
+                if not {"results", "work"} & set(p.parts))
 
 def load_cache():
   if ABUSEIPDB_CACHE.exists():
@@ -137,7 +123,7 @@ def load_cache():
   return {}
 
 def save_cache(cache):
-  ABUSEIPDB_CACHE.parent.mkdir(exist_ok=True)
+  ABUSEIPDB_CACHE.parent.mkdir(parents=True, exist_ok=True)
   ABUSEIPDB_CACHE.write_text(json.dumps(cache, indent=2))
 
 # Chacon et al. (2020): bot detection targets semantic repetition across sessions. Credentials and keys are randomised
@@ -672,6 +658,7 @@ if __name__ == "__main__":
       "total_sessions": data["total_sessions"],
       "abuse_score": abuse.get("abuseConfidenceScore"),
       "fingerprints": dict(Counter(data["fingerprints"].values())),
+      "keyword_hits": score_commands([cmd for s in data["sessions"].values() for _, cmd in s]),
     }
 
   WORK.mkdir(exist_ok=True)
@@ -681,20 +668,7 @@ if __name__ == "__main__":
   skill_counts = Counter(d['skill'] for d in classified_output.values())
   total = sum(skill_counts.values())
 
-  # most common fingerprints over all sessions, and per skill level
   fp_counts = Counter(fp for d in ip_commands.values() for fp in d["fingerprints"].values())
-  fp_by_skill = {}
-  for ip, d in classified_output.items():
-    skill = d["skill"].split(":")[0]
-    fp_by_skill.setdefault(skill, Counter()).update(d["fingerprints"])
-
-  lines = [f"IPs that typed commands (classified): {total}"]
-  lines += [f"  {skill}: {count} ({100*count/total:.1f}%)" for skill, count in skill_counts.most_common()]
-  lines += ["", f"Fingerprints (LogPrecis + correction rules), {sum(fp_counts.values()):,} sessions:"]
-  lines += [f"  {n:>7,}  {fp}" for fp, n in fp_counts.most_common()]
-  for skill, c in fp_by_skill.items():
-    lines += ["", f"Top fingerprints for {skill}:"] + [f"  {n:>7,}  {fp}" for fp, n in c.most_common(5)]
-  write_summary_section("Sessions (bot rules + LogPrecis)", lines)
 
   print("\nMost common fingerprints:")
   for fp, n in fp_counts.most_common(10):

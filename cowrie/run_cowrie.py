@@ -16,9 +16,9 @@
 # The AbuseIPDB cache is kept outside the output folder (see ABUSEIPDB_CACHE in cowrie_analysis.py).
 
 import json
-import statistics
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -28,8 +28,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from cowrie_analysis import (find_logs, open_log, query_abuseipdb, load_cache, save_cache,
-                             DailyLimitReached, ABUSEIPDB_KEY)
+from cowrie_analysis import (
+  ABUSEIPDB_KEY,
+  DailyLimitReached,
+  find_logs,
+  load_cache,
+  open_log,
+  query_abuseipdb,
+  save_cache,
+)
 
 DEFAULT_LOGS = HERE.parent / "logs" / "cowrie"
 DEFAULT_OUTPUT = HERE / "results"

@@ -46,7 +46,7 @@ WHAT_IT_DOES = {"Discovery": "explores the system", "Execution": "runs code",
                 "Impact": "kills or disrupts processes"}
 DATA_GAPS = [
   "Cowrie only imitates a Linux shell, so commands did not really run and attackers may notice that.",
-  "LogPrecis attack-stage labels are not always right (spot check on 15 scripts: 9 right, 5 partly, 1 wrong).",
+  "LogPrecis attack stages were checked by hand on 15 scripts: the main stage was right in 14 of 15, but extra or missing secondary stages happen, so treat stages as a strong indication, not exact.",
   "For IPs with only one or two sessions the bot rules cannot detect automation, so 'script kiddie' or 'intermediate' there means 'not enough behavioural evidence', not 'human'.",
   "Country and abuse score come from AbuseIPDB at lookup time, not from the time of the attack.",
   "Country is where the IP address is registered, not necessarily where the attacker is (VPNs, rented servers, infected machines).",

@@ -9,17 +9,21 @@
 #   4. verdicts      one verdict per IP that did more than connect, in the team's format
 #                    (honeynet/schemas/verdict.schema.json)
 #
-# Output: cowrie.json in the output folder (contains IPs, never commit it).
+# Output: cowrie.json in the output folder (contains IPs, never commit it):
+#   "summary"   totals and top lists, counted in code (small: this is what an LLM report should read)
+#   "verdicts"  one entry per IP that did more than connect
 # The numbers are printed at the end (IPs masked). Temporary files are deleted.
 # The AbuseIPDB cache is kept outside the output folder (see ABUSEIPDB_CACHE in cowrie_analysis.py).
 
 import json
+import statistics
 import re
 import shutil
 import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +36,7 @@ DEFAULT_OUTPUT = HERE / "results"
 ABUSE_LIMIT = 900            # with this many active IPs or fewer, all are looked up on AbuseIPDB
 BUSY_SESSIONS = 1000         # with more IPs, only these are looked up:
 SMALL_GROUP = 10             #   busy IPs, IPs in small SSH tool groups, exploit attempts
+CAMPAIGN_MAX_IPS = 20        # a campaign = a rare SSH fingerprint (hassh) shared by 2 to this many IPs
 MAX_VERDICTS = None          # no limit: every IP that did more than connect gets a verdict
 
 TACTIC_IDS = {"Discovery": "TA0007", "Execution": "TA0002", "Persistence": "TA0003",
@@ -42,8 +47,10 @@ WHAT_IT_DOES = {"Discovery": "explores the system", "Execution": "runs code",
 DATA_GAPS = [
   "Cowrie only imitates a Linux shell, so commands did not really run and attackers may notice that.",
   "LogPrecis attack-stage labels are not always right (spot check on 15 scripts: 9 right, 5 partly, 1 wrong).",
-  "For IPs with only one or two sessions the bot/script kiddie label relies mainly on AbuseIPDB reputation.",
+  "For IPs with only one or two sessions the bot rules cannot detect automation, so 'script kiddie' or 'intermediate' there means 'not enough behavioural evidence', not 'human'.",
   "Country and abuse score come from AbuseIPDB at lookup time, not from the time of the attack.",
+  "Country is where the IP address is registered, not necessarily where the attacker is (VPNs, rented servers, infected machines).",
+  "Campaigns are IPs sharing the same rare SSH fingerprint (2 to 20 IPs): a strong hint, not proof, that they are one actor.",
 ]
 
 
@@ -58,7 +65,7 @@ def connections(folder):
   print(f"{len(files)} log files")
   ip = defaultdict(lambda: {"sessions": 0, "first": None, "last": None, "days": set(),
                             "protocols": Counter(), "tools": Counter(), "hasshs": Counter(), "cves": Counter(),
-                            "login_attempts": 0, "login_successes": 0, "proxy_requests": 0})
+                            "login_attempts": 0, "login_successes": 0, "proxy_requests": 0, "durations": []})
   hassh_ips, tool_ips = defaultdict(set), defaultdict(set)
   hassh_conn, tool_conn = Counter(), Counter()
   for path in files:
@@ -92,6 +99,12 @@ def connections(folder):
         elif eid in ("cowrie.login.failed", "cowrie.login.success"):
           p["login_attempts"] += 1
           p["login_successes"] += eid == "cowrie.login.success"
+        elif eid == "cowrie.session.closed":
+          # older Cowrie: "duration" in seconds, newer Cowrie: "duration_ms" in milliseconds
+          if e.get("duration") is not None:
+            p["durations"].append(float(e["duration"]))
+          elif e.get("duration_ms") is not None:
+            p["durations"].append(e["duration_ms"] / 1000)
         elif eid == "cowrie.direct-tcpip.request":
           p["proxy_requests"] += 1      # asks the honeypot to forward traffic to another host
         elif eid == "cowrie.telnet.exploit_attempt":
@@ -107,6 +120,7 @@ def connections(folder):
       "hassh": main_hassh, "tool_group_size": len(hassh_ips[main_hassh]) if main_hassh else None,
       "login_attempts": p["login_attempts"], "login_successes": p["login_successes"],
       "proxy_requests": p["proxy_requests"], "exploit_attempts": dict(p["cves"]),
+      "median_session_seconds": round(statistics.median(p["durations"]), 1) if p["durations"] else None,
     })
 
   print(f"{len(records):,} IPs, {sum(r['sessions'] for r in records):,} sessions, "
@@ -119,7 +133,8 @@ def connections(folder):
   print("Top SSH fingerprints / hassh (connections, IPs):")
   for h, c in hassh_conn.most_common(5):
     print(f"  {c:>8,}  {len(hassh_ips[h]):>5,}  {h}")
-  return records
+  stats = {"hassh_ips": hassh_ips, "hassh_conn": hassh_conn, "tool_ips": tool_ips, "tool_conn": tool_conn}
+  return records, stats
 
 
 # ---------- 2. analysis (Jesus's bot rules + LogPrecis), in its own process
@@ -177,7 +192,15 @@ def tactics_in_order(fingerprints):
   return order
 
 
-def verdict_for(r):
+def campaign_members(r, hassh_ips):
+  """Other IPs with the same rare SSH fingerprint (shared by 2 to CAMPAIGN_MAX_IPS IPs): likely the same campaign."""
+  members = hassh_ips.get(r["hassh"], set()) if r["hassh"] else set()
+  if 2 <= len(members) <= CAMPAIGN_MAX_IPS:
+    return sorted(members - {r["src_ip"]})
+  return []
+
+
+def verdict_for(r, hassh_ips):
   fps, hits, cves = r.get("fingerprints") or {}, r.get("keyword_hits") or {}, r["exploit_attempts"]
   logged_in, ran_commands = r["login_successes"] > 0, bool(fps)
   tactics = tactics_in_order(fps)
@@ -204,7 +227,9 @@ def verdict_for(r):
     verdict, role, severity = "suspicious", "attacker", "low"
 
   who = {"bot": "Bot", "script_kiddie": "Script kiddie"}.get(r.get("skill"), "Unclassified")
-  doing = " and ".join(WHAT_IT_DOES[t] for t in tactics[:2]) if tactics else \
+  # most serious stages first in the label (the stages list below keeps the real order)
+  serious = sorted(tactics, key=lambda t: t not in ("Persistence", "Impact", "Defense Evasion"))
+  doing = " and ".join(WHAT_IT_DOES[t] for t in serious[:2]) if tactics else \
     "tries a Telnet exploit" if cves else "logs in without commands" if logged_in else "tries to log in"
 
   summary = f"{r['sessions']} session(s) between {r['first_seen']} and {r['last_seen']}"
@@ -244,7 +269,17 @@ def verdict_for(r):
     "stages": [{"tactic": TACTIC_IDS[t], "description": f"{t}: {WHAT_IT_DOES[t]}"} for t in tactics],
     "indicators": [{"type": "ip", "value": r["src_ip"].replace(".", "[.]")}],
     "data_gaps": DATA_GAPS,
+    # Cowrie fields the client asks about (not in pcap's verdict.schema.json)
+    "country": r.get("country"),
+    "abuse_score": r.get("abuse_score"),
+    "skill": r.get("skill"),
+    "days_active": r["days_active"],
+    "median_session_seconds": r["median_session_seconds"],
+    "proxy_requests": r["proxy_requests"],
   }
+  related = campaign_members(r, hassh_ips)
+  if related:
+    v["related_entities"] = related
   if r["ssh_tool"]:
     v["indicators"].append({"type": "ssh_banner", "value": r["ssh_tool"][:100]})
   if r["hassh"]:
@@ -252,11 +287,63 @@ def verdict_for(r):
   return v
 
 
-def verdicts(records):
-  chosen = [r for r in records if r["login_attempts"] or r["exploit_attempts"] or r["proxy_requests"]
-            or r.get("fingerprints")]
+def is_active(r):
+  """Did more than connect: tried to log in, typed commands, tried an exploit or used the honeypot as a proxy."""
+  return bool(r["login_attempts"] or r["exploit_attempts"] or r["proxy_requests"] or r.get("fingerprints"))
+
+
+def verdicts(records, stats):
+  chosen = [r for r in records if is_active(r)]
   chosen.sort(key=lambda r: (not r.get("fingerprints"), -r["sessions"]))
-  return [verdict_for(r) for r in chosen[:MAX_VERDICTS]], len(chosen)
+  return [verdict_for(r, stats["hassh_ips"]) for r in chosen[:MAX_VERDICTS]], len(chosen)
+
+
+def median_or_none(values):
+  values = [x for x in values if x is not None]
+  return round(statistics.median(values), 1) if values else None
+
+
+def build_summary(records, stats):
+  """Totals and top lists for the whole run, counted in code. No IP addresses in here."""
+  active = [r for r in records if is_active(r)]
+  scored = [r["abuse_score"] for r in active if r.get("abuse_score") is not None]
+  fingerprints = Counter()
+  for r in active:
+    fingerprints.update(r.get("fingerprints") or {})
+  campaigns = [{"hassh": h, "ips": len(ips), "connections": stats["hassh_conn"][h]}
+               for h, ips in stats["hassh_ips"].items() if 2 <= len(ips) <= CAMPAIGN_MAX_IPS]
+  campaigns.sort(key=lambda c: -c["connections"])
+  return {
+    "period": {"first": min((r["first_seen"] for r in records if r["first_seen"]), default=None),
+               "last": max((r["last_seen"] for r in records if r["last_seen"]), default=None)},
+    "ips_total": len(records),
+    "sessions_total": sum(r["sessions"] for r in records),
+    "ips_only_connected": len(records) - len(active),
+    "ips_tried_login": sum(1 for r in records if r["login_attempts"]),
+    "ips_logged_in": sum(1 for r in records if r["login_successes"]),
+    "ips_ran_commands": sum(1 for r in records if r.get("fingerprints")),
+    "ips_tried_exploit": sum(1 for r in records if r["exploit_attempts"]),
+    "ips_used_as_proxy": sum(1 for r in records if r["proxy_requests"]),
+    "skill_counts": dict(Counter(r["skill"] for r in active if r.get("skill")).most_common()),
+    "top_countries": [{"country": c, "ips": n}
+                      for c, n in Counter(r["country"] for r in active if r.get("country")).most_common(10)],
+    "ips_without_country": sum(1 for r in active if not r.get("country")),
+    "abuse_scores": {"high_75_plus": sum(1 for x in scored if x >= 75),
+                     "medium_25_74": sum(1 for x in scored if 25 <= x < 75),
+                     "low_0_24": sum(1 for x in scored if x < 25),
+                     "no_score": len(active) - len(scored)},
+    "activity": {"median_days_active": median_or_none([r["days_active"] for r in active]),
+                 "max_days_active": max((r["days_active"] for r in active), default=None),
+                 "median_session_seconds": median_or_none([r["median_session_seconds"] for r in active])},
+    "top_ssh_tools": [{"tool": mask(t), "ips": len(stats["tool_ips"][t]), "connections": n}
+                      for t, n in stats["tool_conn"].most_common(10)],
+    "top_fingerprints": [{"fingerprint": fp, "sessions": n} for fp, n in fingerprints.most_common(10)],
+    "campaigns": campaigns[:10],
+    # the 10 most active attackers, so a report can name them without reading every verdict
+    "top_attackers": [{"ip": r["src_ip"].replace(".", "[.]"), "country": r.get("country"), "skill": r.get("skill"),
+                       "sessions": r["sessions"], "days_active": r["days_active"], "abuse_score": r.get("abuse_score")}
+                      for r in sorted(active, key=lambda r: -r["sessions"])[:10]],
+  }
 
 
 # ---------- run everything
@@ -274,7 +361,7 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
   work.mkdir(exist_ok=True)
   try:
     print("\n=== 1. connections ===")
-    records = connections(folder)
+    records, stats = connections(folder)
     print("\n=== 2. bot rules + LogPrecis ===")
     classified = analysis(folder, work)
     for r in records:
@@ -286,9 +373,14 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
     print("\n=== 3. AbuseIPDB ===")
     abuseipdb(records)
     print("\n=== 4. verdicts ===")
-    result, n_active = verdicts(records)
-    Path(output).write_text(json.dumps(result, indent=2))
+    result, n_active = verdicts(records, stats)
+    summary = build_summary(records, stats)
+    Path(output).write_text(json.dumps({"generated_at": datetime.now().isoformat(timespec="seconds"),
+                                        "summary": summary, "verdicts": result}, indent=2))
     print(f"{len(result)} verdicts written to {output} ({n_active} IPs did more than connect, {len(records):,} IPs in total)")
+    print(f"Summary: {summary['ips_only_connected']:,} only connected, {summary['ips_tried_login']:,} tried to log in, "
+          f"{summary['ips_ran_commands']:,} ran commands, {summary['ips_used_as_proxy']:,} used it as a proxy; "
+          f"top countries: {', '.join(c['country'] + ' ' + str(c['ips']) for c in summary['top_countries'][:5]) or '-'}")
     scored = {r["src_ip"] for r in records if r.get("abuse_score") is not None}
     missing = [ip for ip in classified if ip not in scored]
     if missing and ABUSEIPDB_KEY != "none":

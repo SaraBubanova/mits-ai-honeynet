@@ -1,7 +1,9 @@
+import gzip
 import json
 import os
 import re
 import statistics
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -17,7 +19,11 @@ MAX_WORKERS = 4
 load_dotenv(find_dotenv())
 
 ABUSEIPDB_KEY  = os.getenv("ABUSEIPDB_KEY", "none")
-ABUSEIPDB_CACHE = Path("results/abuseipdb_cache.json")
+# Run by run_cowrie.py. Writes work/ip_classification.json, which run_cowrie.py reads and then deletes.
+WORK = Path("work")
+# The AbuseIPDB cache must survive between runs, so it is kept outside the output folder.
+# On the server the wrapper sets ABUSEIPDB_CACHE (honeynet/results/abuseipdb_cache.json).
+ABUSEIPDB_CACHE = Path(os.getenv("ABUSEIPDB_CACHE") or Path.home() / ".cache" / "honeynet" / "abuseipdb_cache.json")
 ABUSEIPDB_ATTEMPTS = 1000 # Maximum of 1000 with the free subscription
 API_URL = "https://api.abuseipdb.com/api/v2/check"
 
@@ -101,13 +107,24 @@ MIN_COMMANDS_MEANINGFUL = 3
 BOT_MIN_SESSIONS = 5
 BOT_MAX_CMDS_PER_SESSION = 3
 
+# daily log files can be zipped (.gz) or plain
+def open_log(path):
+  if str(path).endswith(".gz"):
+    return gzip.open(path, "rt", errors="replace")
+  return open(path, "r", errors="replace")
+
+# All cowrie log files in a folder (also in subfolders), never our own output files
+def find_logs(folder):
+  return sorted(p for p in Path(folder).rglob("cowrie*.json*")
+                if not {"results", "work"} & set(p.parts))
+
 def load_cache():
   if ABUSEIPDB_CACHE.exists():
     return json.loads(ABUSEIPDB_CACHE.read_text())
   return {}
 
 def save_cache(cache):
-  ABUSEIPDB_CACHE.parent.mkdir(exist_ok=True)
+  ABUSEIPDB_CACHE.parent.mkdir(parents=True, exist_ok=True)
   ABUSEIPDB_CACHE.write_text(json.dumps(cache, indent=2))
 
 # Chacon et al. (2020): bot detection targets semantic repetition across sessions. Credentials and keys are randomised
@@ -119,7 +136,14 @@ def normalise_command(cmd):
 
   # Normalise ssh public keys injection
   cmd = re.sub(r'ssh-rsa\s+\S+', 'ssh-rsa REDACTED', cmd)
+
+  # Remove random parts that bots change every session (ids like check_f10c06b9..., sums like $((892*731+17)))
+  cmd = re.sub(r'[0-9a-f]{16,}', 'RANDOM', cmd)
+  cmd = re.sub(r'\$\(\(\d+\*\d+\+\d+\)\)', '$((MATH))', cmd)
   return cmd
+
+class DailyLimitReached(Exception):
+  pass
 
 def query_abuseipdb(ip, cache):
   if ip in cache:
@@ -140,6 +164,9 @@ def query_abuseipdb(ip, cache):
   result = None
   try:
     response = requests.get(API_URL, headers=headers, params=params)
+    # 429 = daily limit reached, stop instead of failing on every next IP
+    if response.status_code == 429:
+      raise DailyLimitReached()
     response.raise_for_status()
     data = response.json()["data"]
 
@@ -153,23 +180,32 @@ def query_abuseipdb(ip, cache):
       "lastReportedAt":data["lastReportedAt"],
       "reports":data.get("reports",[]), # reports may be empty and there may be multiple
     }
+  except DailyLimitReached:
+    raise
   except Exception as e:
+    # don't save failed lookups in the cache, so they are tried again next run
     print(f"Error when calling ABUSEIPDB for {ip}: {e}")
-    result = None
+    return None
 
   cache[ip] = result
   return result
 
 # Sequential, given attempts are limited would not do it in parallel
 def enrich_with_abuseipdb(ip_data, max_queries=ABUSEIPDB_ATTEMPTS):
+  # no key in .env -> skip the lookups instead of waiting 1s per failed request
+  if ABUSEIPDB_KEY == "none":
+    print("No ABUSEIPDB_KEY found, skipping AbuseIPDB")
+    for data in ip_data.values():
+      data["abuse"] = None
+    return ip_data
+    
   cache = load_cache()
 
-  uncached = []
-  for ip in ip_data:
-    if ip not in cache:
-      uncached.append(ip)
+  # most active IPs first, so the daily limit is spent on the attackers that matter most
+  uncached = [ip for ip in ip_data if ip not in cache]
+  uncached.sort(key=lambda ip: ip_data[ip]["total_sessions"], reverse=True)
 
-  print(f"{len(cache)}/{len(ip_data)} IPs in cache")
+  print(f"{len(ip_data) - len(uncached)}/{len(ip_data)} IPs in cache")
 
   if max_queries is not None: 
     uncached = uncached[:max_queries] # Limit the query to max_queries
@@ -177,7 +213,11 @@ def enrich_with_abuseipdb(ip_data, max_queries=ABUSEIPDB_ATTEMPTS):
   
   i = 0
   for ip in uncached:
-    query_abuseipdb(ip, cache)
+    try:
+      query_abuseipdb(ip, cache)
+    except DailyLimitReached:
+      print("AbuseIPDB daily limit reached, run again tomorrow to continue")
+      break
     if (i + 1) % 10 == 0:
       save_cache(cache)
       print(f"{i+1}/{len(uncached)} queried")
@@ -196,7 +236,7 @@ def session_by_ip(file_path):
   ip_data = {}
   session_timing = {}
   try:
-    with open(file_path, 'r') as f:
+    with open_log(file_path) as f:
       for line in f:
         line = line.strip()
         if not line:
@@ -216,7 +256,11 @@ def session_by_ip(file_path):
           elif eventid == 'cowrie.session.closed':
             time = session_timing.setdefault(session, {})
             time.setdefault('end', timestamp)
-            time['duration_seconds'] = event.get('duration')
+            # older Cowrie: "duration" in seconds, newer Cowrie: "duration_ms" in milliseconds
+            if event.get('duration') is not None:
+              time['duration_seconds'] = float(event['duration'])
+            elif event.get('duration_ms') is not None:
+              time['duration_seconds'] = event['duration_ms'] / 1000
 
         if eventid not in ('cowrie.command.input', 'cowrie.command.failed'):
           continue
@@ -247,7 +291,7 @@ def credentials_per_session(file_path):
   credentials_data = {}
   
   try:
-    with open(file_path, 'r') as f:
+    with open_log(file_path) as f:
       for line in f:
         line = line.strip()
         if not line:
@@ -329,13 +373,9 @@ def process_all(cowrie_files):
       except Exception as e:
         print(f"Failed Credential {f.name}: {e}")
 
-  # Enrich data before exporting to store in session_per_ip.json
   ip_data = enrich_with_abuseipdb(ip_data)
-  # JSON export (same as before)
-  out = Path("results")
-  out.mkdir(exist_ok=True)
-  (out / 'session_per_ip.json').write_text(json.dumps(ip_data, indent=2))
-  (out / 'credentials_per_session.json').write_text(json.dumps(cred_data, indent=2))
+  # session_per_ip.json and credentials_per_session.json are no longer written:
+  # nothing reads them, they get big with more days, and they hold passwords
 
   print(f"Total unique IPs: {len(ip_data)}")
   print(f"Total login attempts: {sum(len(s) for s in cred_data.values())}")
@@ -363,6 +403,51 @@ def run_prefixspan(ip_commands, min_support_pct, normalise):
   patterns = ps.frequent(min_support, closed=True)
   patterns.sort(key=lambda x: x[0], reverse=True)
   return patterns, n
+
+# Corrections for patterns found in the spot check (Dec 2026)
+def fix_tactics(tactics, text):
+  # the kill -9 loop kills other malware: LogPrecis calls it Persistence, it is Impact
+  # (only if nothing in the session shows a way to stay)
+  stays = any(s in text for s in ["authorized_keys", "crontab", "/etc/rc", ".bashrc", "systemctl enable", "useradd"])
+  if "kill -9" in text and not stays:
+    tactics = [t for t in tactics if t != "Persistence"]
+    if "Impact" not in tactics:
+      tactics.append("Impact")
+  # adding an SSH key = coming back later
+  if "authorized_keys" in text and "Persistence" not in tactics:    
+    tactics.append("Persistence")
+  # flushing the firewall
+  if "iptables -F" in text and "Defense Evasion" not in tactics:
+    tactics.append("Defense Evasion")
+  return tactics
+
+# LogPrecis (Boffa et al., 2024): labels each session with MITRE ATT&CK tactics.
+# The fingerprint is the order of tactics in a session, e.g. "Discovery -> Execution".
+# Each different (cleaned) script is labelled once; repeated sessions reuse that answer.
+def label_sessions_logprecis(ip_commands):
+  from transformers import pipeline
+  model = pipeline(
+    "token-classification",
+    model="SmartDataPolito/logprecis",
+    aggregation_strategy="simple",
+    device="cpu", # mps crashes on mac
+  )
+  total = sum(len(d["sessions"]) for d in ip_commands.values())
+  done = 0
+  labelled = {}
+  for data in ip_commands.values():
+    data["fingerprints"] = {}
+    for sid, commands in data["sessions"].items():
+      clean = " ; ".join(normalise_command(cmd) for _, cmd in commands)
+      if clean not in labelled:
+        tactics = [t["entity_group"] for t in model(clean[:1000])]
+        labelled[clean] = fix_tactics(tactics, clean)
+      data["fingerprints"][sid] = " -> ".join(dict.fromkeys(labelled[clean]))
+      done += 1
+      if done % 100 == 0:
+        print(f"LogPrecis: {done}/{total} sessions")
+  print(f"LogPrecis ran {len(labelled)} times for {total} sessions")
+  return ip_commands
 
 # Chacon et al. (2020) citing Kemppainen et al.: bots are identified through "command timestamp consistency and delay between
 # commands, command execution despite errors in the previous command, and detecting the same command executed over separate sessions."
@@ -463,8 +548,8 @@ def classify_skill(data, timing, ici):
     for r in abuse.get("reports", [])
     for cat in r.get("categories", [])
   }
-  known_brute   = 18 in abuse_categories
-  known_malware = 20 in abuse_categories
+  # AbuseIPDB counts as one signal at most, so reputation alone cannot make an IP a bot
+  known_bad = 18 in abuse_categories or 20 in abuse_categories  # reported for brute force or malware
 
   commands_grouped = ' '.join(all_commands)
   if any(sig in commands_grouped for sig in BOTNET_SIGNATURES):
@@ -477,8 +562,9 @@ def classify_skill(data, timing, ici):
   ici_consistent = ici.get('cmd_is_consistent', False)
 
   # Chacon et al. (2020): "detecting the same command executed over separate sessions" is an explicit bot signal.
-  cmd_counts = Counter(normalise_command(cmd) for session in data['sessions'].values() for _, cmd in session)
-  is_cross_session_repeat = any(count >= 2 for count in cmd_counts.values())
+  # count in how many different sessions each command appears (a repeat inside one session does not count)
+  cmd_sessions = Counter(c for session in data['sessions'].values() for c in {normalise_command(cmd) for _, cmd in session})
+  is_cross_session_repeat = any(count >= 2 for count in cmd_sessions.values())
 
   is_repetitive = command_variety < REPETITION_THRESHOLD
   is_volume_bot = (total_sessions >= BOT_MIN_SESSIONS and commands_per_session <= BOT_MAX_CMDS_PER_SESSION)
@@ -492,9 +578,8 @@ def classify_skill(data, timing, ici):
     ici_consistent, # intercommand delays near identical
     is_repetitive, # very low number of unique commands
     is_volume_bot, # many sessions, almost no commands each
-    is_cross_session_repeat, # same command in 3+ separate sessions
-    known_brute, # AbuseIPDB: known bruteforcer
-    known_malware, # AbuseIPDB: known infected host
+    is_cross_session_repeat, # same command in 2+ separate sessions
+    known_bad, # AbuseIPDB: reported for brute force or malware
   ])
   if bot_signals >= 2:
     return "bot"
@@ -537,10 +622,20 @@ def classify_skill(data, timing, ici):
   return "script_kiddie"
 
 if __name__ == "__main__":
-  cowrie_files = sorted(Path("samples").rglob("cowrie*.json*"))
+  # add --no-logprecis to skip LogPrecis (faster, e.g. when only continuing AbuseIPDB lookups)
+  args = [a for a in sys.argv[1:] if not a.startswith("--")]
+  use_logprecis = "--no-logprecis" not in sys.argv
+  input_folder = args[0] if args else "samples"
+  cowrie_files = find_logs(input_folder)
   print(f"{len(cowrie_files)} files to process\n")
 
   ip_commands, credentials = process_all(cowrie_files)
+  if use_logprecis:
+    ip_commands = label_sessions_logprecis(ip_commands)
+  else:
+    print("Skipping LogPrecis")
+    for data in ip_commands.values():
+      data["fingerprints"] = {}
   
   classified_output = {}
   for ip, data in ip_commands.items():
@@ -562,26 +657,23 @@ if __name__ == "__main__":
       "ici": inter_command_intervals,
       "total_commands": data["total_commands"],
       "total_sessions": data["total_sessions"],
-      "abuse_score": abuse.get("abuseConfidenceScore")
+      "abuse_score": abuse.get("abuseConfidenceScore"),
+      "fingerprints": dict(Counter(data["fingerprints"].values())),
+      "keyword_hits": score_commands([cmd for s in data["sessions"].values() for _, cmd in s]),
     }
 
-  out = Path("results")
-  out.mkdir(exist_ok=True)
+  WORK.mkdir(exist_ok=True)
 
-  (out / "ip_classification.json").write_text(json.dumps(classified_output, indent=2))
+  (WORK / "ip_classification.json").write_text(json.dumps(classified_output, indent=2))
 
   skill_counts = Counter(d['skill'] for d in classified_output.values())
   total = sum(skill_counts.values())
 
-  summary = {
-    "total_ips": total,
-    "by_skill": {
-      skill: {"count": count, "pct": round(100 * count / total, 2)}
-      for skill, count in skill_counts.most_common()
-    }
-  }
+  fp_counts = Counter(fp for d in ip_commands.values() for fp in d["fingerprints"].values())
 
-  (out / "ip_classification_summary.json").write_text(json.dumps(summary, indent=2))
+  print("\nMost common fingerprints:")
+  for fp, n in fp_counts.most_common(10):
+    print(f"{n:>6}  {fp}")
 
   print(f"\nTotal IPs classified: {total}")
   for skill, count in skill_counts.most_common():
@@ -614,11 +706,3 @@ if __name__ == "__main__":
   #     for support, pattern in patterns:
   #       pct_sessions = support / n * 100
   #       print(f"\n{pct_sessions:.1f}%): {pattern}", file=f)
-
-  advanced_ips = [ip for ip, d in classified_output.items() if d['skill'].startswith('script')]
-  for ip in advanced_ips[:38]:  # spot check 5
-    sessions = ip_commands[ip]['sessions']
-    for sid, cmds in list(sessions.items())[:1]:
-      print(f"\n{ip} session {sid}:")
-      for ts, cmd in cmds[:10]:
-        print(f"{cmd}")

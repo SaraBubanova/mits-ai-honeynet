@@ -11,4 +11,9 @@
 .env
 .DS_Store
 **/.DS_Store
+results/
+cowrie.json*
+__pycache__/
+logs/
+cowrie/experiments/
 *.pcap

@@ -8,3 +8,7 @@ hdbscan
 jsonschema
 matplotlib
 umap-learn
+transformers
+torch
+requests
+orjson

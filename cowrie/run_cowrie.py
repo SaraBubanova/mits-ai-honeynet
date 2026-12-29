@@ -1,6 +1,6 @@
 # The whole Cowrie part: Cowrie logs in, one file out (cowrie.json).
-# usage: python3 honeynet/pipeline/cowrie/run_cowrie.py [logs folder] [output folder]
-#   defaults: logs from logs/cowrie/, output to honeynet/pipeline/cowrie/results/cowrie.json (both git-ignored)
+# usage: python3 cowrie/run_cowrie.py [logs folder] [output folder]
+#   defaults: logs from logs/cowrie/, output to cowrie/results/cowrie.json (both git-ignored)
 #
 #   1. connections   every IP: visits, SSH tool, hassh, logins, exploit attempts, proxy requests
 #   2. analysis      IPs that typed commands: bot/script kiddie + LogPrecis attack stages
@@ -38,8 +38,7 @@ from cowrie_analysis import (
   save_cache,
 )
 
-REPO_ROOT = HERE.parents[2]
-DEFAULT_LOGS = REPO_ROOT / "logs" / "cowrie"
+DEFAULT_LOGS = HERE.parent / "logs" / "cowrie"
 DEFAULT_OUTPUT = HERE / "results"
 ABUSE_LIMIT = 900            # with this many active IPs or fewer, all are looked up on AbuseIPDB
 BUSY_SESSIONS = 1000         # with more IPs, only these are looked up:

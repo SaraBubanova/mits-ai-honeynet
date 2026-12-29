@@ -16,5 +16,5 @@ __pycache__/
 results/
 cowrie.json*
 logs/
-honeynet/pipeline/cowrie/experiments/
+cowrie/experiments/
 *.pcap

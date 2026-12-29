@@ -14,7 +14,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-from ...config import MissingInput
+from ..config import REPO_ROOT, MissingInput
 
 NAME = "pcap_enrich"
 
@@ -65,7 +65,9 @@ def run(cfg):
     if shutil.which("editcap") is None:
         print("note: editcap not found, truncated pcaps cannot be repaired (install Wireshark)")
 
-    from .helpers import http_enrichment, ssh_enrichment
+    sys.path.insert(0, str(REPO_ROOT / "pcap"))
+    import http_enrichment
+    import ssh_enrichment
 
     old_cwd = os.getcwd()
     os.chdir(work_dir)

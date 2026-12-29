@@ -9,8 +9,9 @@ runs them from inside <results>/pcap/. His worker processes inherit that folder.
 """
 import os
 import shutil
+import sys
 
-from ...config import MissingInput
+from ..config import REPO_ROOT, MissingInput
 
 NAME = "pcap_flows"
 
@@ -22,7 +23,8 @@ def run(cfg):
     work_dir = (cfg.results_dir / "pcap").resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    from .helpers import pcap_analysis as pa
+    sys.path.insert(0, str(REPO_ROOT / "pcap"))
+    import pcap_analysis as pa
 
     # tcpdump is only used to cut up big day files, so only insist on it when there is one
     limit = pa.MAX_PCAP_SIZE_GB * 1024 ** 3

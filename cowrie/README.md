@@ -11,10 +11,10 @@ Turns Cowrie honeypot logs into `cowrie.json`, with two parts:
 ## Run it
 1. Put the Cowrie logs (`cowrie.json*`, plain or `.gz`) in `logs/cowrie/` (git-ignored).
 2. Put `ABUSEIPDB_KEY=...` in `.env` in the repo root.
-3. From the repo root: `python3 honeynet/pipeline/cowrie/run_cowrie.py`
-4. Output: `honeynet/pipeline/cowrie/results/cowrie.json` (git-ignored, contains IPs: never commit it).
+3. From the repo root: `python3 cowrie/run_cowrie.py`
+4. Output: `cowrie/results/cowrie.json` (git-ignored, contains IPs: never commit it).
 
-Other folders: `python3 honeynet/pipeline/cowrie/run_cowrie.py <logs folder> <output folder>`
+Other folders: `python3 cowrie/run_cowrie.py <logs folder> <output folder>`
 
 ## What it does
 1. Connections: every IP's visits, SSH tool, hassh, logins, session length, Telnet exploits, proxy requests

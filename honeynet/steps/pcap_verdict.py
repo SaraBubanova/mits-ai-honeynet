@@ -30,9 +30,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from ... import llm
-from ...config import MissingInput
-from .cluster import PORT_CONFIG, feature_matrix
+from .. import llm
+from ..config import MissingInput
+from .pcap_cluster import PORT_CONFIG, feature_matrix
 
 NAME = "pcap_verdict"
 log = logging.getLogger("honeynet")
@@ -45,7 +45,7 @@ MAX_TEXT = 100          # attacker-controlled strings (banners, user agents, URI
 # Output then goes to pcap_lean.json / pcap_prompt_lean.txt and the full-style files are left alone.
 LEAN = os.getenv("VERDICT_STYLE", "full").strip().lower() == "lean"
 SUFFIX = "_lean" if LEAN else ""
-SKILL_FILE = Path(__file__).resolve().parents[2] / "skills" / ("verdict_format_lean.md" if LEAN else "verdict_format.md")
+SKILL_FILE = Path(__file__).resolve().parents[1] / "skills" / ("verdict_format_lean.md" if LEAN else "verdict_format.md")
 DIRECTION = {"outbound": "outbound", "inbound": "inbound", "mixed": "both"}   # direction_hint -> schema value
 
 SYSTEM_BASE = (
@@ -256,7 +256,7 @@ def _check_schema(verdicts):
         import jsonschema
     except ImportError:
         return
-    schema = json.loads((Path(__file__).resolve().parents[2] / "schemas" / "verdict.schema.json").read_text())
+    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas" / "verdict.schema.json").read_text())
     validator = jsonschema.Draft7Validator(schema)
     for v in verdicts:
         for err in validator.iter_errors(v):

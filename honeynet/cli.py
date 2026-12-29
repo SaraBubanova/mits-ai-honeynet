@@ -10,7 +10,7 @@ Input folders are given as options, e.g.
 "run all" runs the three sources side by side, each in its own process, with every output
 line tagged [pcap], [cowrie] or [suricata]. summary, visualiser and pdf run after all three.
 
-A step is a module in honeynet/pipeline/ with a run(cfg) function. A step is skipped
+A step is a module in honeynet/steps/ with a run(cfg) function. A step is skipped
 with a warning if it has no run() yet, raises NotImplementedError, or needs an input
 folder that was not given. Any other error stops the run.
 """
@@ -38,17 +38,9 @@ AFTER_SOURCES = ["summary", "visualiser", "pdf"]
 ALL_STEPS = [s for steps in SOURCES.values() for s in steps] + AFTER_SOURCES
 
 
-def _module_path(name):
-    """pcap_split -> honeynet.pipeline.pcap.split; summary -> honeynet.pipeline.summary."""
-    source, _, stage = name.partition("_")
-    if source in SOURCES and stage:
-        return f"honeynet.pipeline.{source}.{stage}"
-    return f"honeynet.pipeline.{name}"
-
-
 def run_step(name, cfg):
     """Run one step. Returns 'ran' or 'skipped'."""
-    module = importlib.import_module(_module_path(name))
+    module = importlib.import_module(f"honeynet.steps.{name}")
     if os.environ.get("HONEYNET_STEP_DELAY"):   # testing only: makes empty stubs take time
         time.sleep(float(os.environ["HONEYNET_STEP_DELAY"]))
     run = getattr(module, "run", None)

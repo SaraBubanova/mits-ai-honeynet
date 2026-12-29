@@ -25,7 +25,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from ...config import MissingInput
+from ..config import MissingInput
 
 NAME = "pcap_cluster"
 log = logging.getLogger("honeynet")

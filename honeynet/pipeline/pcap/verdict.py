@@ -25,7 +25,7 @@ import json
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -96,7 +96,7 @@ SYSTEM = _system()
 
 
 def _iso(ms):
-    return datetime.fromtimestamp(float(ms) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(float(ms) / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_clustered(results):
@@ -181,7 +181,7 @@ def cluster_stats(df, port):
             "entity_id": f"port{port}_cluster{label:02d}" if label >= 0 else f"port{port}_unclustered",
             "kind": "cluster" if label >= 0 else "unclustered",
             "port": port,
-            "flows": int(len(g)),
+            "flows": len(g),
             "share_of_port_flows": round(len(g) / len(df), 3),
             "first_seen": _iso(g["bidirectional_first_seen_ms"].min()),
             "last_seen": _iso(g["bidirectional_last_seen_ms"].max()),

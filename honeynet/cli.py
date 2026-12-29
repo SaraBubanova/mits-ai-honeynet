@@ -67,7 +67,7 @@ def run_step(name, cfg):
 
 
 def _duration(seconds):
-    minutes, secs = divmod(int(round(seconds)), 60)
+    minutes, secs = divmod(round(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     if hours:
         return f"{hours}h {minutes:02d}m {secs:02d}s"

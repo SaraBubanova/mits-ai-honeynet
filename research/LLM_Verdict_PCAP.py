@@ -1,8 +1,9 @@
-import os
 import json
+import os
 from pathlib import Path
+
 import pandas as pd
-from dotenv import load_dotenv, find_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 load_dotenv(find_dotenv())
 
@@ -51,8 +52,8 @@ def summarize_csv(path, max_rows=MAX_ROWS_PER_FILE):
 
   summary = {
     "file": str(path.relative_to(RESULTS_DIR)),
-    "rows": int(len(df)),
-    "columns": int(len(df.columns)),
+    "rows": len(df),
+    "columns": len(df.columns),
   }
 
   if "src_ip" in df.columns:
@@ -176,7 +177,7 @@ def call_llm(prompt):
   if not LLM_PROVIDER or not LLM_MODEL:
     print("No LLM configured yet. Set LLM_PROVIDER / LLM_MODEL / LLM_API_KEY "
           "at the top of this file or via environment variables / .env.")
-    return None
+    return
 
   raise NotImplementedError(
     f"LLM_PROVIDER '{LLM_PROVIDER}' is not wired up in call_llm() yet. "

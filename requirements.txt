@@ -3,6 +3,11 @@ pandas
 nfstream
 python-dotenv
 prefixspan
+scikit-learn
+hdbscan
+jsonschema
+matplotlib
+umap-learn
 transformers
 torch
 requests

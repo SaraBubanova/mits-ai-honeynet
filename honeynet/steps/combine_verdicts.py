@@ -6,7 +6,7 @@ The output contains real IPs: never commit it.
 """
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # higher index = more serious; unknown values rank lowest
@@ -26,7 +26,7 @@ def parse_time(text):
   text = re.sub(r"Z$", "+00:00", text)
   text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
   t = datetime.fromisoformat(text)
-  return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+  return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 def from_suricata(data):
@@ -92,7 +92,7 @@ def merge(entries):
     "verdict": worst("verdict", VERDICT),
     "severity": worst("severity", SEVERITY),
     "compromise_status": worst("compromise_status", STATUS),
-    "confidence": max((e.get("confidence") or 0 for e in entries)),
+    "confidence": max(e.get("confidence") or 0 for e in entries),
     "label": top.get("label"),
     "role": top.get("role"),
     "sources": sources,

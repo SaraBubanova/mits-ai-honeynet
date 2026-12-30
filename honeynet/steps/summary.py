@@ -1,7 +1,8 @@
 """All verdicts + maritime patterns -> one combined summary (model call).
 
 Verdict and counts are computed in code. The model only writes the text.
-Input:  <results>/verdicts/suricata.json and any cowrie.json under <results>/
+Input:  <results>/verdicts/suricata.json and pcap.json, and any cowrie.json under <results>/
+Pcap judges flow clusters, not IPs, so those are listed separately under "pcap_clusters".
 Output: <results>/summary.json   (contains IPs, never commit it)
 Needs combine_verdicts.py in the same folder, and Ollama running for the text.
 """
@@ -21,6 +22,35 @@ PROMPT = """You are a SOC analyst summarising a maritime honeypot (fake SeaTel V
 SSH and Telnet). All traffic to it is unsolicited. Use only the numbers given, and do not
 change the verdict. Reply only with JSON:
 {"executive_summary": "<2-4 sentences>", "key_findings": ["..."], "recommended_actions": ["..."]}"""
+
+
+def add_pcap(clusters, merged, overall):
+  """Add the pcap flow clusters to the result. They are never counted as IPs."""
+  reviewed = [c for c in clusters if c.get("model") != "none"]
+  flagged = [c for c in reviewed
+             if c.get("verdict") in ("suspicious", "malicious") or rank(SEVERITY, c.get("severity")) >= 1]
+  if any(c.get("verdict") == "malicious" for c in reviewed):
+    overall["verdict"] = "malicious"
+  elif flagged and overall["verdict"] == "benign_noise":
+    overall["verdict"] = "suspicious"
+  overall["highest_severity"] = max([overall["highest_severity"]] + [c.get("severity") for c in reviewed],
+                                    key=lambda x: rank(SEVERITY, x), default=None)
+  overall["tools_included"] = sorted(set(overall["tools_included"]) | {"pcap"})
+  outbound = [c["entity_id"] for c in clusters
+              if c.get("direction") == "outbound" or c.get("role") == "compromised_host"
+              or any("outbound" in str(e) for e in c.get("evidence") or [])]
+  overall["pcap"] = {
+    "clusters": len(clusters),
+    "reviewed_by_model": len(reviewed),
+    "flagged": len(flagged),
+    # our own hosts contacting outside, worth a manual look on a live honeypot
+    "possibly_outbound": outbound,
+  }
+  overall["summary"] += f" {len(flagged)} of {len(clusters)} pcap flow clusters flagged."
+  # link each IP to the clusters it is a top source of (pcap only lists the top 5 per cluster)
+  for v in merged:
+    v["pcap_clusters"] = [c["entity_id"] for c in clusters
+                          if v["entity_id"] in (c.get("members") or {}).get("top_source_ips", {})]
 
 
 def facts_for_model(overall, tools):
@@ -59,8 +89,15 @@ def run(cfg):
   suricata = results / "verdicts" / "suricata.json"
   if suricata.is_file():
     files.append(suricata)
-  if not files:
-    raise MissingInput(f"no Cowrie or Suricata results in {results}. Run those steps first.")
+  pcap = results / "verdicts" / "pcap.json"
+  if not pcap.is_file():
+    pcap = results / "verdicts" / "pcap_lean.json"
+  clusters = []
+  if pcap.is_file():
+    print(f"reading {pcap}")
+    clusters = json.loads(pcap.read_text())
+  if not files and not clusters:
+    raise MissingInput(f"no Cowrie, Suricata or pcap results in {results}. Run those steps first.")
 
   groups, tools = {}, {}
   for path in files:
@@ -72,6 +109,8 @@ def run(cfg):
   merged.sort(key=lambda v: (rank(VERDICT, v["verdict"]), rank(SEVERITY, v["severity"]),
                              v["source_count"]), reverse=True)
   overall = overall_verdict(merged, tools)
+  if clusters:
+    add_pcap(clusters, merged, overall)
 
   try:
     narrative = ask_model(facts_for_model(overall, tools))
@@ -83,5 +122,6 @@ def run(cfg):
   output.write_text(json.dumps({
     "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "overall": overall, "narrative": narrative, "tools": tools, "verdicts": merged,
+    "pcap_clusters": clusters,
   }, indent=2))
   print(f"{overall['verdict']}: {len(merged)} IPs written to {output}")

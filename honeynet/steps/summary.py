@@ -112,6 +112,13 @@ def run(cfg):
   if clusters:
     add_pcap(clusters, merged, overall)
 
+  overall["tools_missing"] = sorted({"cowrie", "suricata", "pcap"} - set(overall["tools_included"]))
+  if overall["tools_missing"]:
+    overall["summary"] += f" No results from: {', '.join(overall['tools_missing'])}."
+  # nothing was judged (e.g. only unreviewed pcap clusters), so don't call it harmless
+  if not merged and not overall.get("pcap", {}).get("reviewed_by_model"):
+    overall["verdict"] = "unknown"
+
   try:
     narrative = ask_model(facts_for_model(overall, tools))
   except (requests.RequestException, ValueError, KeyError) as e:

@@ -6,13 +6,14 @@ Pcap judges flow clusters, not IPs, so those are listed separately under "pcap_c
 Output: <results>/summary.json   (contains IPs, never commit it)
 Needs combine_verdicts.py in the same folder, and Ollama running for the text.
 """
+import csv
 import json
 from datetime import datetime, timezone
 
 import requests
 
 from ..config import MissingInput
-from .combine_verdicts import SEVERITY, VERDICT, load, merge, overall_verdict, rank
+from .combine_verdicts import SEVERITY, VERDICT, load, merge, overall_verdict, parse_time, rank
 
 NAME = "summary"
 OLLAMA_URL = "http://localhost:11434"
@@ -20,11 +21,31 @@ MODEL = "qwen3:8b"
 
 PROMPT = """You are a SOC analyst summarising a maritime honeypot (fake SeaTel VSAT web UI,
 SSH and Telnet). All traffic to it is unsolicited. Use only the numbers given, and do not
-change the verdict. Reply only with JSON:
+change the verdict. Each count covers all IPs: never say one count is part of another. Reply only with JSON:
 {"executive_summary": "<2-4 sentences>", "key_findings": ["..."], "recommended_actions": ["..."]}"""
 
 
-def add_pcap(clusters, merged, overall):
+def load_actors(results):
+  """pcap_actors.csv: one row per cluster and source IP."""
+  path = results / "verdicts" / "pcap_actors.csv"
+  if not path.is_file():
+    return []
+  print(f"reading {path}")
+  with open(path, newline="", encoding="utf-8") as f:
+    return list(csv.DictReader(f))
+
+
+def same_period(clusters, merged):
+  """False only if both sides have times and they do not overlap at all."""
+  def span(entries):
+    first = [parse_time(e["first_seen"]) for e in entries if e.get("first_seen")]
+    last = [parse_time(e["last_seen"]) for e in entries if e.get("last_seen")]
+    return (min(first), max(last)) if first and last else None
+  a, b = span(clusters), span(merged)
+  return not (a and b) or (a[0] <= b[1] and b[0] <= a[1])
+
+
+def add_pcap(clusters, merged, overall, actors):
   """Add the pcap flow clusters to the result. They are never counted as IPs."""
   reviewed = [c for c in clusters if c.get("model") != "none"]
   flagged = [c for c in reviewed
@@ -39,6 +60,9 @@ def add_pcap(clusters, merged, overall):
   outbound = [c["entity_id"] for c in clusters
               if c.get("direction") == "outbound" or c.get("role") == "compromised_host"
               or any("outbound" in str(e) for e in c.get("evidence") or [])]
+  if actors:  # the actors file states the direction, no need to guess from text
+    ids = {c["entity_id"] for c in clusters}
+    outbound = sorted({a["entity_id"] for a in actors if a["direction_hint"] == "outbound"} & ids)
   overall["pcap"] = {
     "clusters": len(clusters),
     "reviewed_by_model": len(reviewed),
@@ -47,10 +71,17 @@ def add_pcap(clusters, merged, overall):
     "possibly_outbound": outbound,
   }
   overall["summary"] += f" {len(flagged)} of {len(clusters)} pcap flow clusters flagged."
-  # link each IP to the clusters it is a top source of (pcap only lists the top 5 per cluster)
+  # link each IP to its clusters: all IPs from the actors file, otherwise only the top 5 per cluster
+  links = {}
+  for a in actors:
+    links.setdefault(a["src_ip"], set()).add(a["entity_id"])
+  if not actors:
+    for c in clusters:
+      for ip in (c.get("members") or {}).get("top_source_ips", {}):
+        links.setdefault(ip, set()).add(c["entity_id"])
   for v in merged:
-    v["pcap_clusters"] = [c["entity_id"] for c in clusters
-                          if v["entity_id"] in (c.get("members") or {}).get("top_source_ips", {})]
+    v["pcap_clusters"] = sorted(links.get(v["entity_id"], set()) & {c["entity_id"] for c in clusters})
+  overall["pcap"]["ips_also_in_other_tools"] = sum(bool(v["pcap_clusters"]) for v in merged)
 
 
 def facts_for_model(overall, tools):
@@ -109,8 +140,14 @@ def run(cfg):
   merged.sort(key=lambda v: (rank(VERDICT, v["verdict"]), rank(SEVERITY, v["severity"]),
                              v["source_count"]), reverse=True)
   overall = overall_verdict(merged, tools)
+  warnings = []
+  if clusters and not same_period(clusters, merged):
+    warnings.append("pcap left out: its time period does not overlap the other results")
+    print(f"WARNING: {warnings[0]}")
+    clusters = []
   if clusters:
-    add_pcap(clusters, merged, overall)
+    add_pcap(clusters, merged, overall, load_actors(results))
+  overall["warnings"] = warnings
 
   overall["tools_missing"] = sorted({"cowrie", "suricata", "pcap"} - set(overall["tools_included"]))
   if overall["tools_missing"]:
@@ -130,5 +167,12 @@ def run(cfg):
     "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "overall": overall, "narrative": narrative, "tools": tools, "verdicts": merged,
     "pcap_clusters": clusters,
+    # cluster plots from the pcap analysis, for the HTML report (paths relative to the results folder)
+    "figures": sorted(f.relative_to(results).as_posix() for f in results.rglob("cluster_*.png")) if clusters else [],
   }, indent=2))
   print(f"{overall['verdict']}: {len(merged)} IPs written to {output}")
+
+  short = results / "summary_short.json"                                   
+  short.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                               "overall": overall, "narrative": narrative}, indent=2))
+  print(f"short version written to {short}")

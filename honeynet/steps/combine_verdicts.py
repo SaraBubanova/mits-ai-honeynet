@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Merge the per-tool verdict files into one verdict per entity (usually an IP).
 
 usage: python3 combine_verdicts.py cowrie.json [suricata.json pcap.json] [-o verdict.json]

@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 from ..config import REPO_ROOT, MissingInput
 
@@ -50,8 +51,17 @@ def run(cfg):
     work_dir = (cfg.results_dir / "pcap").resolve()
     if not (work_dir / "preprocessed_pcaps").is_dir():
         raise MissingInput(f"no flow data in {work_dir}. Run pcap_flows first.")
+    if sys.platform == "win32":
+        # Standard Windows install locations, so the step works even when the user
+        # did not add them to PATH. Worker processes inherit os.environ, so prepending
+        # here also covers the ProcessPoolExecutor children that run zeek/editcap.
+        for tool_dir in (Path(r"C:\Program Files\Zeek\bin"), Path(r"C:\Program Files\Wireshark")):
+            if tool_dir.is_dir() and str(tool_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+                os.environ["PATH"] = str(tool_dir) + os.pathsep + os.environ.get("PATH", "")
+
     if shutil.which("zeek") is None:
-        raise MissingInput("zeek is not installed (brew install zeek)")
+        raise MissingInput("zeek is not installed (Windows installer: https://zeek.org/download/, "
+                           "then add C:\\Program Files\\Zeek\\bin to PATH)")
     if shutil.which("editcap") is None:
         print("note: editcap not found, truncated pcaps cannot be repaired (install Wireshark)")
 

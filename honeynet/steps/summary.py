@@ -8,12 +8,20 @@ Needs combine_verdicts.py in the same folder, and Ollama running for the text.
 """
 import csv
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import requests
 
 from ..config import MissingInput
-from .combine_verdicts import SEVERITY, VERDICT, load, merge, overall_verdict, parse_time, rank
+from .combine_verdicts import (
+  SEVERITY,
+  VERDICT,
+  load,
+  merge,
+  overall_verdict,
+  parse_time,
+  rank,
+)
 
 NAME = "summary"
 OLLAMA_URL = "http://localhost:11434"
@@ -164,7 +172,7 @@ def run(cfg):
 
   output = results / "summary.json"
   output.write_text(json.dumps({
-    "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
     "overall": overall, "narrative": narrative, "tools": tools, "verdicts": merged,
     "pcap_clusters": clusters,
     # cluster plots from the pcap analysis, for the HTML report (paths relative to the results folder)
@@ -173,6 +181,6 @@ def run(cfg):
   print(f"{overall['verdict']}: {len(merged)} IPs written to {output}")
 
   short = results / "summary_short.json"                                   
-  short.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+  short.write_text(json.dumps({"generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
                                "overall": overall, "narrative": narrative}, indent=2))
   print(f"short version written to {short}")

@@ -18,3 +18,4 @@ cowrie.json*
 logs/
 cowrie/experiments/
 *.pcap
+pcaps/small_analysis/

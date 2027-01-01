@@ -13,7 +13,7 @@ This is made by the code from the flow tables. The model never sees it, so it ca
 """
 import ipaddress
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -28,7 +28,7 @@ TOP_DESTINATIONS = 3
 
 
 def _iso(ms):
-    return datetime.fromtimestamp(float(ms) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(float(ms) / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def entity_id(port, label):
@@ -70,10 +70,10 @@ def actor_rows(df, port):
             "entity_id": entity_id(port, int(label)),
             "cluster": int(label),
             "src_ip": src,
-            "flows": int(len(g)),
+            "flows": len(g),
             "first_seen": _iso(g["bidirectional_first_seen_ms"].min()),
             "last_seen": _iso(g["bidirectional_last_seen_ms"].max()),
-            "distinct_dst_ips": int(len(destinations)),
+            "distinct_dst_ips": len(destinations),
             "top_dst_ips": ";".join(f"{k}:{v}" for k, v in g["dst_ip"].value_counts().head(TOP_DESTINATIONS).items()),
             "dst_ports": ";".join(f"{k}:{v}" for k, v in g["dst_port"].value_counts().head(TOP_PORTS).items()),
             "unanswered_flows": int((g["dst2src_packets"] == 0).sum()) if "dst2src_packets" in g else None,

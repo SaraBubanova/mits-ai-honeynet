@@ -17,6 +17,15 @@ import pandas as pd
 from nfstream import NFStreamer
 
 PORTS = [22, 23, 80, 10110]
+# The real honeynet runs Cowrie on 2222 (SSH) and 2223 (Telnet); the original captures used 22 and 23.
+# Flows of an alias go to the same results/port_<N> table as the port itself, so later steps see one
+# SSH and one Telnet table whichever port the service ran on (the flow's dst_port keeps the real number).
+PORT_ALIASES = {22: [2222], 23: [2223]}
+
+
+def bpf_for(port):
+  return " or ".join(f"tcp port {p}" for p in [port, *PORT_ALIASES.get(port, [])])
+
 MAX_PCAP_SIZE_GB = 1
 SPLIT_DIR = Path("preprocessed_pcaps")
 DAY_DIR = Path("pcaps_by_day")  # output of the day splitter, input of the size splitter
@@ -102,7 +111,7 @@ def process_chunk(chunk_path):
     try:
       streamer = NFStreamer(
         source=str(chunk_path),
-        bpf_filter=f"tcp port {port}",
+        bpf_filter=bpf_for(port),
         n_meters=0,
         statistical_analysis=True,
         accounting_mode=0, # 0: Link layer, 1: IP layer, 2: Transport layer, 3: Payload

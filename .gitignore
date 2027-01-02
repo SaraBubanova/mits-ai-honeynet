@@ -19,3 +19,5 @@ logs/
 cowrie/experiments/
 *.pcap
 pcaps/small_analysis/
+eve*.json*
+log.pcap.*

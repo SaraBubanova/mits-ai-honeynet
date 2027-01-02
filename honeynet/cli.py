@@ -66,12 +66,19 @@ def _duration(seconds):
     return f"{minutes}m {secs:02d}s" if minutes else f"{seconds:.1f}s"
 
 
+def own_stages(name):
+    """True if the step prints its own '=== [n/m] stage ===' headers (OWN_STAGES = True in its module)."""
+    return bool(getattr(importlib.import_module(f"honeynet.steps.{name}"), "OWN_STAGES", False))
+
+
 def run_steps(names, cfg):
     results = {}
     timings = {}
     started = time.perf_counter()
     for i, name in enumerate(names, 1):
-        log.info("=== [%d/%d] %s ===", i, len(names), name)
+        # a lone step that numbers its own stages gets no [1/1] banner, so the window shows only one counter
+        if not (len(names) == 1 and own_stages(name)):
+            log.info("=== [%d/%d] %s ===", i, len(names), name)
         t0 = time.perf_counter()
         try:
             results[name] = run_step(name, cfg)

@@ -22,11 +22,11 @@ def full_format(monkeypatch):
     monkeypatch.setattr(pv, "LEAN", False)      # a VERDICT_STYLE in .env must not change what these tests check
 
 
-def test_a_successful_login_is_confirmed_and_named():
+def test_a_successful_login_is_attempted_not_confirmed_as_in_cowrie():
     s = cluster(ssh={"auth_success": {"success": 3, "failed": 40, "unknown": 7}, "flows_without_ssh_record": 2,
                      "clients": {"SSH-2.0-libssh-0.5.2": 40}})
     c = pv.code_fields(s)
-    assert c["compromise_status"] == "confirmed"
+    assert c["compromise_status"] == "attempted"        # only Cowrie sees commands, so only Cowrie confirms
     assert c["behaviours"] == ["login_success"]
     assert {"type": "ssh_banner", "value": "SSH-2.0-libssh-0.5.2"} in c["indicators"]
     assert "SSH login outcomes: success 3, failed 40, unknown 7; 2 flow(s) without an SSH record" in \
@@ -60,7 +60,7 @@ def test_code_wins_for_single_values_and_keeps_the_models_additions():
              "evidence": [{"claim": "Short, uniform sessions suggest a script", "tool": "nfstream"}],
              "data_gaps": ["The rare flows in this cluster may be a second tool"]}
     v = pv.merge_code_fields(model, s)
-    assert (v["compromise_status"], v["direction"]) == ("confirmed", "inbound")
+    assert (v["compromise_status"], v["direction"]) == ("attempted", "inbound")
     assert v["behaviours"] == ["login_success", "ssh_bruteforce"]               # no duplicate, code first
     assert v["evidence"][-1]["claim"] == "Short, uniform sessions suggest a script"
     assert v["data_gaps"][-1] == "The rare flows in this cluster may be a second tool"
@@ -92,3 +92,41 @@ def test_a_model_reply_is_merged_and_a_missing_one_stays_unreviewed(monkeypatch)
 def test_the_prompt_tells_the_model_what_the_code_fills_in():
     assert "Filled in by the code" in pv.SYSTEM_BASE
     assert "Use compromise_status 'confirmed' only if" not in pv.SYSTEM_BASE
+
+
+def test_format_slips_are_tidied_so_the_schema_check_passes():
+    v = pv.tidy({"entity_id": "port80_cluster02",
+                 "evidence": ["plain", {"claim": "a", "ref": ""}, {"claim": "b", "ref": "C1x"}, {"claim": "c", "ref": ["", "C2"]}],
+                 "stages": [{"tactic": "TA0043"}, {"tactic": "TA9999"}, {"tactic": "TA0006", "description": "guessing", "ref": ""}]})
+    assert v["evidence"] == ["plain", {"claim": "a"}, {"claim": "b", "ref": ["C1x"]}, {"claim": "c", "ref": ["C2"]}]
+    assert v["stages"] == [{"tactic": "TA0043", "description": "Reconnaissance"},
+                           {"tactic": "TA0006", "description": "guessing"}]
+
+
+def test_no_usable_stage_leaves_no_stages_field():
+    assert "stages" not in pv.tidy({"stages": [{"tactic": "??"}]})
+
+
+def test_model_evidence_that_only_repeats_the_codes_counts_is_dropped():
+    s = cluster(ssh={"auth_success": {"success": 94, "failed": 10}, "flows_without_ssh_record": 3})
+    for claim in ("94 SSH flows recorded successful authentication", "200 flows, 4 distinct sources to 1 destination",
+                  "All 200 flows go inbound"):
+        assert pv.restates_counts(claim, s), claim
+    for claim in ("200 flows average 21 SYN packets", "Median duration 507 ms versus port typical 1306 ms",
+                  "94 logins in 25% of flows", "Uses the Go SSH client", "Average 1,619,663 bytes per flow"):
+        assert not pv.restates_counts(claim, s), claim
+
+
+def test_merge_keeps_only_the_models_own_findings():
+    s = cluster(ssh={"auth_success": {"success": 94}, "flows_without_ssh_record": 0})
+    v = pv.merge_code_fields({"evidence": [{"claim": "94 SSH flows recorded successful authentication", "tool": "zeek"},
+                                           {"claim": "Logins follow 30 failed tries each", "tool": "zeek"}]}, s)
+    claims = [e["claim"] for e in v["evidence"]]
+    assert "94 SSH flows recorded successful authentication" not in claims
+    assert claims[-1] == "Logins follow 30 failed tries each"
+
+
+def test_the_format_file_does_not_ask_for_code_filled_fields():
+    fmt = (pv.SKILL_FILE.parent / "verdict_format.md").read_text()
+    for field in ("`compromise_status`", "`direction`", "`indicators", "`ref`"):
+        assert field not in fmt, field

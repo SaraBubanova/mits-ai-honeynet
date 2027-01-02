@@ -402,6 +402,14 @@ def build_summary(records, stats):
 
 # ---------- run everything
 
+STAGES = ["connections", "bot_rules_logprecis", "abuseipdb", "verdicts"]
+
+
+def stage(name):
+  """A stage header in the pipeline's style: the pipeline window shows it as a blue header."""
+  print(f"\nINFO: === [{STAGES.index(name) + 1}/{len(STAGES)}] {name} ===", flush=True)
+
+
 def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT, events=None):
   """events: where the per-session events go (default out_dir/events/cowrie.csv)."""
   folder, out_dir = Path(folder), Path(out_dir)
@@ -416,9 +424,11 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT, events=None):
   work = out_dir / "work"     # temporary, deleted at the end
   work.mkdir(exist_ok=True)
   try:
-    print("\n=== 1. connections ===")
+    stage("connections")
     records, stats = connections(folder)
-    print("\n=== 2. bot rules + LogPrecis ===")
+    # written now, from the logs alone, so the correlator has them even if a later stage fails
+    print(f"{write_events(stats['sessions'], events):,} sessions written to {events}")
+    stage("bot_rules_logprecis")
     classified = analysis(folder, work)
     for r in records:
       c = classified.get(r["src_ip"])
@@ -426,15 +436,14 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT, events=None):
         r["skill"] = c["skill"].split(":")[0]
         r["fingerprints"] = c["fingerprints"]
         r["keyword_hits"] = c.get("keyword_hits", {})
-    print("\n=== 3. AbuseIPDB ===")
+    stage("abuseipdb")
     abuseipdb(records)
-    print("\n=== 4. verdicts ===")
+    stage("verdicts")
     result, n_active = verdicts(records, stats)
     summary = build_summary(records, stats)
     Path(output).write_text(json.dumps({"generated_at": datetime.now().isoformat(timespec="seconds"),
                                         "summary": summary, "verdicts": result}, indent=2))
     print(f"{len(result)} verdicts written to {output} ({n_active} IPs did more than connect, {len(records):,} IPs in total)")
-    print(f"{write_events(stats['sessions'], events):,} sessions written to {events}")
     print(f"Summary: {summary['ips_only_connected']:,} only connected, {summary['ips_tried_login']:,} tried to log in, "
           f"{summary['ips_ran_commands']:,} ran commands, {summary['ips_used_as_proxy']:,} used it as a proxy; "
           f"top countries: {', '.join(c['country'] + ' ' + str(c['ips']) for c in summary['top_countries'][:5]) or '-'}")

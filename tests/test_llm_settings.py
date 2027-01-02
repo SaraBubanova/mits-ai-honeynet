@@ -92,3 +92,15 @@ def test_summary_rejects_a_reply_that_is_not_an_object(monkeypatch):
     monkeypatch.setattr(summary.llm, "chat", lambda *a: "[1, 2]")
     with pytest.raises(TypeError):
         summary.ask_model({})
+
+
+def test_cowrie_shows_only_its_own_four_stage_counter(caplog, monkeypatch):
+    import logging
+
+    from honeynet import cli
+    monkeypatch.setattr(cli, "run_step", lambda name, cfg: "ran")   # no real work: only the banners matter here
+    with caplog.at_level(logging.INFO, logger="honeynet"):
+        cli.run_steps(["cowrie_verdict"], None)
+        cli.run_steps(["pcap_split", "pcap_flows"], None)
+    banners = [r.getMessage() for r in caplog.records if r.getMessage().startswith("=== [")]
+    assert banners == ["=== [1/2] pcap_split ===", "=== [2/2] pcap_flows ==="]

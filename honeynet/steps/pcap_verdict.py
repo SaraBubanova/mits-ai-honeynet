@@ -23,6 +23,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -254,7 +255,10 @@ def code_fields(s):
     auth = ssh.get("auth_success", {})
     success, failed, unknown = auth.get("success", 0), auth.get("failed", 0), auth.get("unknown", 0)
     # a login attempt without a recorded outcome is still an attempt; a scan with no login at all is not
-    status = "confirmed" if success else "attempted" if failed else "unknown"
+    # Never "confirmed": the honeypot lets almost anyone log in, and PCAP cannot see what happens after a login
+    # (SSH is encrypted). As in Cowrie, confirmed means commands were run, and only Cowrie can see that.
+    # The login itself stays in the evidence and as the behaviour login_success.
+    status = "attempted" if success or failed else "unknown"
     behaviours = (["login_success"] if success else []) + (["port_scan"] if s["profile"].get("reply_pkts") == 0 else [])
     indicators = [{"type": "port", "value": str(s["port"])}]
     for kind, top in (("ssh_banner", ssh.get("clients")), ("user_agent", (s.get("http") or {}).get("user_agent_x"))):
@@ -276,6 +280,63 @@ def code_fields(s):
             "behaviours": behaviours, "indicators": indicators, "evidence": evidence, "data_gaps": gaps}
 
 
+TACTICS = {"TA0043": "Reconnaissance", "TA0042": "Resource Development", "TA0001": "Initial Access",
+           "TA0002": "Execution", "TA0003": "Persistence", "TA0004": "Privilege Escalation",
+           "TA0005": "Defense Evasion", "TA0006": "Credential Access", "TA0007": "Discovery",
+           "TA0008": "Lateral Movement", "TA0009": "Collection", "TA0011": "Command and Control",
+           "TA0010": "Exfiltration", "TA0040": "Impact"}
+
+
+def _tidy_ref(item):
+    """ref must be a list of ids: drop an empty one, wrap a single id in a list."""
+    ref = item.get("ref")
+    if isinstance(ref, str):
+        ref = [ref]
+    ref = [r for r in ref or [] if isinstance(r, str) and r.strip()]
+    if ref:
+        item["ref"] = ref
+    else:
+        item.pop("ref", None)
+    return item
+
+
+def tidy(v):
+    """Fix the small format slips models make, so a sound verdict does not fail the schema check:
+    a ref that is a string, or a stage without a description (named after its tactic, dropped if unknown)."""
+    v["evidence"] = [_tidy_ref(e) if isinstance(e, dict) else e for e in v.get("evidence") or []]
+    stages = []
+    for st in v.get("stages") or []:
+        if not isinstance(st, dict):
+            continue
+        if not st.get("description"):
+            if st.get("tactic") not in TACTICS:
+                log.warning("%s: dropped a stage without a description or a known tactic: %s", v.get("entity_id"), st)
+                continue
+            st["description"] = TACTICS[st["tactic"]]
+        stages.append(_tidy_ref(st))
+    if stages:
+        v["stages"] = stages
+    else:
+        v.pop("stages", None)
+    return v
+
+
+def _code_numbers(s):
+    """The counts the code writes into the evidence itself."""
+    ssh = s.get("ssh") or {}
+    return {s["flows"], s["distinct_source_ips"], s["distinct_destination_ips"],
+            *ssh.get("auth_success", {}).values(), *([ssh["flows_without_ssh_record"]] if ssh else [])}
+
+
+def restates_counts(claim, s):
+    """True if a model claim only repeats the code's counts: it has numbers and all of them are those counts
+    ("94 SSH flows recorded successful authentication"). A claim with any other number is the model's own finding
+    ("456 flows average 21 SYN packets") and is kept."""
+    numbers = {int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", claim) if "." not in n}
+    has_other = re.search(r"\d+\.\d+|\d+\s*%", claim)
+    return bool(numbers) and not has_other and numbers <= _code_numbers(s)
+
+
 def _unique(items):
     seen, out = set(), []
     for i in items:
@@ -290,14 +351,20 @@ def merge_code_fields(v, s):
     """Put the code's fields into a verdict: the code wins for single values, and lists keep the model's additions
     after the code's. The lean format has plain-string evidence and no data_gaps."""
     c = code_fields(s)
+    tidy(v)
     v["direction"], v["compromise_status"] = c["direction"], c["compromise_status"]
     v["behaviours"] = _unique(c["behaviours"] + list(v.get("behaviours") or []))
     v["indicators"] = _unique(c["indicators"] + list(v.get("indicators") or []))
+    own = [e for e in v.get("evidence") or []
+           if not restates_counts(e.get("claim", "") if isinstance(e, dict) else str(e), s)]
+    if len(own) < len(v.get("evidence") or []):
+        log.info("%s: dropped %d model evidence item(s) that only repeat the code's counts",
+                 s["entity_id"], len(v.get("evidence") or []) - len(own))
     if LEAN:
-        v["evidence"] = _unique([e["claim"] for e in c["evidence"]] + list(v.get("evidence") or []))
+        v["evidence"] = _unique([e["claim"] for e in c["evidence"]] + own)
         v.pop("data_gaps", None)
     else:
-        v["evidence"] = _unique(c["evidence"] + list(v.get("evidence") or []))
+        v["evidence"] = _unique(c["evidence"] + own)
         v["data_gaps"] = _unique(c["data_gaps"] + list(v.get("data_gaps") or []))
     return v
 

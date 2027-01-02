@@ -1,6 +1,8 @@
 """
 eve.json (streamed) -> alert filter -> aggregate (+CVEs) -> summary -> Ollama verdict
 Output: honeynet/results/verdicts/suricata.json (overwritten each run)
+        honeynet/results/events/suricata.csv  one row per rule per connection, with times and the
+        attacker's source port, for honeynet/steps/correlate.py (all IPs; never sent to the model)
 
 Usage:
     python tools/suricata_pipeline.py /path/to/eve.json
@@ -9,6 +11,7 @@ Usage:
 Requires: pip install requests   (optional: orjson for ~3x faster parsing)
 """
 import argparse
+import csv
 import json
 import os
 import re
@@ -31,6 +34,10 @@ DEFAULT_MODEL = "qwen3:8b"  # change to whatever `ollama list` shows
 # >>> To change where the result is written, edit DEFAULT_OUT below (or pass --out). <<<
 HONEYNET_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT = os.path.join(HONEYNET_ROOT, "results", "verdicts", "suricata.json")
+DEFAULT_EVENTS = os.path.join(HONEYNET_ROOT, "results", "events", "suricata.csv")
+# Same columns as EVENT_COLUMNS in honeynet/steps/correlate.py (tests/test_correlate.py checks this).
+EVENT_COLUMNS = ["source", "src_ip", "start", "end", "kind", "label",
+                 "src_port", "dest_port", "count", "ref", "direction", "answered"]
 
 TOP_N = 30  # how many entries of each ranking go into the summary / LLM prompt
 
@@ -80,6 +87,7 @@ class Aggregator:
                                         "sids": set(), "ports": set()})
         self.cves = defaultdict(lambda: {"count": 0, "signatures": set(),
                                          "src_ips": Counter(), "dest_ports": set()})
+        self.events = {}  # (flow, sid) -> one event row: a rule that fired on one connection
 
     @staticmethod
     def extract_cves(alert):
@@ -135,6 +143,7 @@ class Aggregator:
                 self.user_agents[http["http_user_agent"][:200]] += 1
         if sid == 1000002:
             self.seatel_login_attempts[src] += 1
+        self.add_event(ev, a, src, dport, sid, ts)
 
         for cve in self.extract_cves(a):
             c = self.cves[cve]
@@ -143,6 +152,33 @@ class Aggregator:
             c["src_ips"][src] += 1
             if dport is not None and len(c["dest_ports"]) < 20:
                 c["dest_ports"].add(dport)
+
+
+    def add_event(self, ev, a, src, dport, sid, ts):
+        """One row per rule per connection. flow_id is Suricata's own id for a connection."""
+        flow = ev.get("flow_id") or (src, ev.get("src_port"), dport)
+        row = self.events.get((flow, sid))
+        if row is None:
+            self.events[(flow, sid)] = {
+                "source": "suricata", "src_ip": src, "start": ts, "end": ts, "kind": "alert",
+                "label": a.get("signature", ""), "src_port": ev.get("src_port"), "dest_port": dport,
+                "count": 1, "ref": sid, "direction": "", "answered": ""}
+            return
+        row["count"] += 1
+        if ts and (not row["start"] or ts < row["start"]):
+            row["start"] = ts
+        if ts and ts > row["end"]:
+            row["end"] = ts
+
+
+def write_events(agg, path):
+    """All event rows, in time order. Contains IPs: never commit it."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=EVENT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(sorted(agg.events.values(), key=lambda r: r["start"] or ""))
+    return len(agg.events)
 
 
 def stream_alerts(path, agg, progress_every=2_000_000):
@@ -267,6 +303,8 @@ def main():
     ap.add_argument("--host", default=OLLAMA_URL)
     ap.add_argument("--out", default=DEFAULT_OUT,
                     help=f"output file (default: {DEFAULT_OUT})")
+    ap.add_argument("--events", default=DEFAULT_EVENTS,
+                    help=f"events file for the correlator (default: {DEFAULT_EVENTS})")
     ap.add_argument("--num-ctx", type=int, default=16384)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--no-llm", action="store_true", help="only produce the aggregated summary")
@@ -278,6 +316,8 @@ def main():
 
     print(f"[2/3] Building summary ({agg.total_alerts:,} alerts)...", file=sys.stderr)
     summary = build_summary(agg, lines, bad, args.eve)
+    n_events = write_events(agg, args.events)
+    print(f"  {n_events:,} events -> {args.events}", file=sys.stderr)
 
     verdict = None
     if not args.no_llm:

@@ -1,7 +1,9 @@
 """Step: one row per (source address, cluster), so PCAP can be joined with Cowrie and Suricata.
 
 Input:  <results>/pcap/results/clustered_port_{22,80}.csv   (written by pcap_cluster)
+        <results>/pcap/results/sorted_csv_port_23.csv      (Telnet flows: not clustered, only written as events)
 Output: <results>/verdicts/pcap_actors.csv   (next to pcap.json)
+        <results>/events/pcap.csv            one row per flow (SSH, Telnet, HTTP), for correlate.py
 
 Why: a verdict judges a group of flows and only lists its top source addresses, with no per-address times.
 Joining with sources that work per IP (Cowrie, Suricata) needs to know who did what, when. This table says it:
@@ -11,6 +13,7 @@ looked up in verdicts/pcap.json.
 
 This is made by the code from the flow tables. The model never sees it, so it can hold addresses.
 """
+import csv
 import ipaddress
 import logging
 from datetime import UTC, datetime
@@ -18,11 +21,15 @@ from datetime import UTC, datetime
 import pandas as pd
 
 from ..config import MissingInput
-from .pcap_cluster import PORT_CONFIG
+from .correlate import EVENT_COLUMNS
+from .pcap_cluster import PORT_CONFIG, find_flow_file
 
 NAME = "pcap_actors"
 log = logging.getLogger("honeynet")
 
+EVENT_PORTS = {22: "SSH", 23: "Telnet", 80: "HTTP"}     # flows written as events; Telnet is not clustered
+FLOW_COLUMNS = ["src_ip", "src_port", "dst_ip", "dst_port", "bidirectional_first_seen_ms",
+                "bidirectional_last_seen_ms", "bidirectional_packets", "dst2src_packets", "cluster"]
 TOP_PORTS = 5
 TOP_DESTINATIONS = 3
 
@@ -89,6 +96,45 @@ def actor_rows(df, port):
     return rows
 
 
+def flow_event_rows(df, port):
+    """One event per flow (columns: correlate.EVENT_COLUMNS).
+
+    Each carries the attacker's source port and the flow's times, so correlate.py can find the same connection
+    in Cowrie and Suricata. ref is the cluster's entity_id, so correlate.py can take the cluster's label from
+    pcap.json (the verdicts are written after this step); flows of a port that is not clustered get port<N>_flows.
+    """
+    clustered = "cluster" in df
+    for r in df.to_dict("records"):
+        cluster = r.get("cluster") if clustered else None
+        answered = r.get("dst2src_packets")
+        yield {"source": "pcap", "src_ip": r["src_ip"],
+               "start": _iso(r["bidirectional_first_seen_ms"]), "end": _iso(r["bidirectional_last_seen_ms"]),
+               "kind": "flow", "label": f"{EVENT_PORTS[port]} flow",
+               "src_port": r["src_port"], "dest_port": r["dst_port"], "count": r["bidirectional_packets"],
+               "ref": entity_id(port, int(cluster)) if pd.notna(cluster) else f"port{port}_flows",
+               "direction": _direction(r["src_ip"], [r["dst_ip"]]),
+               "answered": "" if pd.isna(answered) else ("yes" if answered > 0 else "no")}
+
+
+def write_flow_events(results, path):
+    """events/pcap.csv from the clustered tables, or the plain flow table for a port that is not clustered."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=EVENT_COLUMNS)
+        writer.writeheader()
+        for port in EVENT_PORTS:
+            source = results / f"clustered_port_{port}.csv"
+            source = source if source.exists() else find_flow_file(results, port)
+            if source is None:
+                continue
+            df = pd.read_csv(source, usecols=lambda c: c in FLOW_COLUMNS, low_memory=False)
+            for row in flow_event_rows(df, port):
+                writer.writerow(row)
+                written += 1
+    return written
+
+
 def run(cfg):
     results = cfg.results_dir / "pcap" / "results"
     rows = []
@@ -108,3 +154,5 @@ def run(cfg):
     out = out_dir / "pcap_actors.csv"
     table.to_csv(out, index=False)
     log.info("wrote %d (source address, cluster) rows for %d addresses to %s", len(table), table["src_ip"].nunique(), out)
+    events = cfg.results_dir / "events" / "pcap.csv"
+    log.info("wrote %d flows to %s", write_flow_events(results, events), events)

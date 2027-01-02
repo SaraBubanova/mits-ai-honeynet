@@ -12,9 +12,12 @@
 # Output: cowrie.json in the output folder (contains IPs, never commit it):
 #   "summary"   totals and top lists, counted in code (small: this is what an LLM report should read)
 #   "verdicts"  one entry per IP that did more than connect
+# and events/cowrie.csv in the output folder: one row per session (all IPs) with its times and the
+#   attacker's source port, for honeynet/steps/correlate.py. Also contains IPs, never commit it.
 # The numbers are printed at the end (IPs masked). Temporary files are deleted.
 # The AbuseIPDB cache is kept outside the output folder (see ABUSEIPDB_CACHE in cowrie_analysis.py).
 
+import csv
 import json
 import re
 import shutil
@@ -45,6 +48,9 @@ BUSY_SESSIONS = 1000         # with more IPs, only these are looked up:
 SMALL_GROUP = 10             #   busy IPs, IPs in small SSH tool groups, exploit attempts
 CAMPAIGN_MAX_IPS = 20        # a campaign = a rare SSH fingerprint (hassh) shared by 2 to this many IPs
 MAX_VERDICTS = None          # no limit: every IP that did more than connect gets a verdict
+# Same columns as EVENT_COLUMNS in honeynet/steps/correlate.py (tests/test_correlate.py checks this).
+EVENT_COLUMNS = ["source", "src_ip", "start", "end", "kind", "label",
+                 "src_port", "dest_port", "count", "ref", "direction", "answered"]
 
 TACTIC_IDS = {"Discovery": "TA0007", "Execution": "TA0002", "Persistence": "TA0003",
               "Defense Evasion": "TA0005", "Impact": "TA0040"}
@@ -67,6 +73,44 @@ def mask(text):
 
 # ---------- 1. connections
 
+def session_event(sessions, e, eid, src, ts):
+  """Keep what the correlator needs per session: when, which connection, and what happened in it."""
+  s = e.get("session")
+  if not s:
+    return
+  if eid == "cowrie.session.connect":
+    sessions[s] = {"src_ip": src, "start": ts, "end": ts, "src_port": e.get("src_port"),
+                   "dest_port": e.get("dst_port"), "protocol": e.get("protocol", "?"), "login": "", "commands": 0}
+    return
+  row = sessions.get(s)
+  if row is None:      # the log starts in the middle of this session
+    return
+  if eid == "cowrie.session.closed":
+    row["end"] = ts or row["end"]
+  elif eid == "cowrie.login.success":
+    row["login"] = "login success"
+  elif eid == "cowrie.login.failed" and row["login"] != "login success":
+    row["login"] = "login failed"
+  elif eid == "cowrie.command.input":
+    row["commands"] += 1
+
+
+def write_events(sessions, path):
+  """One row per session, in time order."""
+  path.parent.mkdir(parents=True, exist_ok=True)
+  with open(path, "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=EVENT_COLUMNS)
+    writer.writeheader()
+    for sid, r in sorted(sessions.items(), key=lambda x: x[1]["start"]):
+      label = f"{r['protocol']}: {r['login'] or 'no login'}"
+      if r["commands"]:
+        label += f", {r['commands']} command(s)"
+      writer.writerow({"source": "cowrie", "src_ip": r["src_ip"], "start": r["start"], "end": r["end"],
+                       "kind": "session", "label": label, "src_port": r["src_port"], "dest_port": r["dest_port"],
+                       "count": 1, "ref": sid, "direction": "inbound", "answered": ""})
+  return len(sessions)
+
+
 def connections(folder):
   files = find_logs(folder)
   print(f"{len(files)} log files")
@@ -75,6 +119,7 @@ def connections(folder):
                             "login_attempts": 0, "login_successes": 0, "proxy_requests": 0, "durations": []})
   hassh_ips, tool_ips = defaultdict(set), defaultdict(set)
   hassh_conn, tool_conn = Counter(), Counter()
+  sessions = {}
   for path in files:
     with open_log(path) as f:
       for line in f:
@@ -86,6 +131,7 @@ def connections(folder):
         if not src:
           continue
         p = ip[src]
+        session_event(sessions, e, eid, src, ts)
         if eid == "cowrie.session.connect":
           p["sessions"] += 1
           p["protocols"][e.get("protocol", "?")] += 1
@@ -140,7 +186,8 @@ def connections(folder):
   print("Top SSH fingerprints / hassh (connections, IPs):")
   for h, c in hassh_conn.most_common(5):
     print(f"  {c:>8,}  {len(hassh_ips[h]):>5,}  {h}")
-  stats = {"hassh_ips": hassh_ips, "hassh_conn": hassh_conn, "tool_ips": tool_ips, "tool_conn": tool_conn}
+  stats = {"hassh_ips": hassh_ips, "hassh_conn": hassh_conn, "tool_ips": tool_ips, "tool_conn": tool_conn,
+           "sessions": sessions}
   return records, stats
 
 
@@ -355,8 +402,18 @@ def build_summary(records, stats):
 
 # ---------- run everything
 
-def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
+STAGES = ["connections", "bot_rules_logprecis", "abuseipdb", "verdicts"]
+
+
+def stage(name):
+  """A stage header in the pipeline's style: the pipeline window shows it as a blue header."""
+  print(f"\nINFO: === [{STAGES.index(name) + 1}/{len(STAGES)}] {name} ===", flush=True)
+
+
+def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT, events=None):
+  """events: where the per-session events go (default out_dir/events/cowrie.csv)."""
   folder, out_dir = Path(folder), Path(out_dir)
+  events = Path(events) if events else out_dir / "events" / "cowrie.csv"
   if not folder.is_dir():
     sys.exit(f"No logs folder {folder}. Put the cowrie logs there or give the folder as the first argument.")
   if out_dir.resolve() == folder.resolve():
@@ -367,9 +424,11 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
   work = out_dir / "work"     # temporary, deleted at the end
   work.mkdir(exist_ok=True)
   try:
-    print("\n=== 1. connections ===")
+    stage("connections")
     records, stats = connections(folder)
-    print("\n=== 2. bot rules + LogPrecis ===")
+    # written now, from the logs alone, so the correlator has them even if a later stage fails
+    print(f"{write_events(stats['sessions'], events):,} sessions written to {events}")
+    stage("bot_rules_logprecis")
     classified = analysis(folder, work)
     for r in records:
       c = classified.get(r["src_ip"])
@@ -377,9 +436,9 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
         r["skill"] = c["skill"].split(":")[0]
         r["fingerprints"] = c["fingerprints"]
         r["keyword_hits"] = c.get("keyword_hits", {})
-    print("\n=== 3. AbuseIPDB ===")
+    stage("abuseipdb")
     abuseipdb(records)
-    print("\n=== 4. verdicts ===")
+    stage("verdicts")
     result, n_active = verdicts(records, stats)
     summary = build_summary(records, stats)
     Path(output).write_text(json.dumps({"generated_at": datetime.now().isoformat(timespec="seconds"),

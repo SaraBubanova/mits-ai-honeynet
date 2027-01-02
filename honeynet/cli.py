@@ -31,7 +31,7 @@ log = logging.getLogger("honeynet")
 # Order matters: later steps read what earlier ones wrote.
 SOURCES = {
     "suricata": ["suricata_verdict"],
-    "cowrie": ["cowrie_classifier", "cowrie_verdict"],
+    "cowrie": ["cowrie_verdict"],
     "pcap": ["pcap_split", "pcap_flows", "pcap_enrich", "pcap_cluster", "pcap_actors", "pcap_verdict"],
 }
 AFTER_SOURCES = ["summary", "visualiser", "pdf"]
@@ -66,12 +66,19 @@ def _duration(seconds):
     return f"{minutes}m {secs:02d}s" if minutes else f"{seconds:.1f}s"
 
 
+def own_stages(name):
+    """True if the step prints its own '=== [n/m] stage ===' headers (OWN_STAGES = True in its module)."""
+    return bool(getattr(importlib.import_module(f"honeynet.steps.{name}"), "OWN_STAGES", False))
+
+
 def run_steps(names, cfg):
     results = {}
     timings = {}
     started = time.perf_counter()
     for i, name in enumerate(names, 1):
-        log.info("=== [%d/%d] %s ===", i, len(names), name)
+        # a lone step that numbers its own stages gets no [1/1] banner, so the window shows only one counter
+        if not (len(names) == 1 and own_stages(name)):
+            log.info("=== [%d/%d] %s ===", i, len(names), name)
         t0 = time.perf_counter()
         try:
             results[name] = run_step(name, cfg)
@@ -137,12 +144,14 @@ def main(argv=None):
     p_run.add_argument("target", choices=[*SOURCES, "all"])
     p_step = sub.add_parser("step", parents=[inputs], help="run one step")
     p_step.add_argument("name", choices=ALL_STEPS)
-    sub.add_parser("check-llm", help="test the LLM settings in .env with one small request")
+    p_check = sub.add_parser("check-llm", help="test the LLM settings in .env with one small request")
+    p_check.add_argument("--step", default="pcap_verdict", choices=ALL_STEPS,
+                         help="test the settings this step uses (its _<STEP> overrides included)")
     args = ap.parse_args(argv)
 
     if args.command == "check-llm":
         from . import llm
-        sys.exit(0 if llm.check() else 1)
+        sys.exit(0 if llm.check(args.step) else 1)
 
     cfg = RunConfig(pcap_dir=args.pcap_dir, cowrie_dir=args.cowrie_dir,
                     suricata_dir=args.suricata_dir, results_dir=args.results_dir)

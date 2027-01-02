@@ -1,17 +1,18 @@
 """All verdicts + maritime patterns -> one combined summary (model call).
 
 Verdict and counts are computed in code. The model only writes the text.
-Input:  <results>/verdicts/suricata.json and pcap.json, and any cowrie.json under <results>/
+Input:  <results>/verdicts/cowrie.json, suricata.json and pcap.json
+        (if verdicts/cowrie.json is missing: any cowrie.json under <results>/, as older runs wrote it elsewhere)
 Pcap judges flow clusters, not IPs, so those are listed separately under "pcap_clusters".
 Output: <results>/summary.json   (contains IPs, never commit it)
-Needs combine_verdicts.py in the same folder, and Ollama running for the text.
+Needs combine_verdicts.py in the same folder. The text comes from the pipeline's model (honeynet/llm.py);
+LLM_MODEL_SUMMARY, LLM_BASE_URL_SUMMARY etc. set it for this step only. Without a model the summary has no text.
 """
 import csv
 import json
 from datetime import UTC, datetime
 
-import requests
-
+from .. import llm
 from ..config import MissingInput
 from .combine_verdicts import (
   SEVERITY,
@@ -24,8 +25,6 @@ from .combine_verdicts import (
 )
 
 NAME = "summary"
-OLLAMA_URL = "http://localhost:11434"
-MODEL = "qwen3:8b"
 
 PROMPT = """You are a SOC analyst summarising a maritime honeypot (fake SeaTel VSAT web UI,
 SSH and Telnet). All traffic to it is unsolicited. Use only the numbers given, and do not
@@ -111,20 +110,23 @@ def facts_for_model(overall, tools):
 
 
 def ask_model(facts):
-  response = requests.post(f"{OLLAMA_URL}/api/chat", timeout=900, json={
-    "model": MODEL, "stream": False, "format": "json", "think": False,
-    "options": {"temperature": 0.1},
-    "messages": [{"role": "system", "content": PROMPT},
-                 {"role": "user", "content": json.dumps(facts)}],
-  })
-  response.raise_for_status()
-  return json.loads(response.json()["message"]["content"])
+  """The model's text, or None if no model is set up. Raises OSError/ValueError/TypeError if the call or the reply fails."""
+  if not llm.configured(NAME):
+    print("No LLM configured (LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env), writing the summary without text")
+    return None
+  narrative = llm.parse_json(llm.chat(NAME, PROMPT, json.dumps(facts)))
+  if not isinstance(narrative, dict):
+    raise TypeError(f"expected a JSON object, got {type(narrative).__name__}")
+  return narrative
 
 
 def run(cfg):
   results = cfg.results_dir.resolve()
-  files = sorted(results.rglob("cowrie.json"))
-  files = [f for f in files if "logs" not in f.parts]
+  cowrie = results / "verdicts" / "cowrie.json"
+  if cowrie.is_file():
+    files = [cowrie]
+  else:
+    files = [f for f in sorted(results.rglob("cowrie.json")) if "logs" not in f.parts]
   suricata = results / "verdicts" / "suricata.json"
   if suricata.is_file():
     files.append(suricata)
@@ -166,7 +168,7 @@ def run(cfg):
 
   try:
     narrative = ask_model(facts_for_model(overall, tools))
-  except (requests.RequestException, ValueError, KeyError) as e:
+  except (OSError, ValueError, TypeError, KeyError) as e:     # OSError covers refused connections, timeouts and HTTP errors
     print(f"Model call failed, writing the summary without text: {e}")
     narrative = None
 

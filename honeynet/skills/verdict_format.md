@@ -36,5 +36,7 @@ Rules:
 - Base everything only on the data given. If a number is not in the data, do not write it.
 - "Unknown" outcome fields mean the pipeline did not capture them. They are not evidence that nothing happened.
 - Defang IPs and domains in `indicators` and in text.
-- The code fills in `source`, `model`, `entity_type`, `first_seen`, `last_seen`, `event_count` and `members`. Do not set them.
+- The code fills in `source`, `model`, `entity_type`, `first_seen`, `last_seen`, `event_count`, `members`,
+  `direction`, `compromise_status` and `indicators`, and adds the counts to `evidence` and the general gaps to
+  `data_gaps`. Do not set or repeat them: add only what you conclude beyond them.
 - An entity may be a cluster of flows that behave alike, not an address. Copy `entity_id` exactly as given and judge the behaviour.

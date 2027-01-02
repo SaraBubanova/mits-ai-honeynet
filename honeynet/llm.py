@@ -3,14 +3,17 @@
 Any OpenAI-compatible chat API. Settings come from the environment or a .env file:
     LLM_BASE_URL   e.g. https://api.example.com/v1
     LLM_API_KEY
-    LLM_MODEL      (LLM_MODEL_<STEP> overrides it for one step, e.g. LLM_MODEL_PCAP_VERDICT)
+    LLM_MODEL
     LLM_TIMEOUT    seconds to wait for one reply (default 600). Slow hosted models need it.
+Each one can be set for a single step by adding _<STEP>, e.g. LLM_MODEL_PCAP_VERDICT, or
+LLM_BASE_URL_SURICATA_VERDICT=http://localhost:11434/v1 to send only Suricata to a local Ollama.
 
 Uses only the standard library, so there is nothing extra to install.
 Retries 429/5xx a few times. TODO: a disk cache, and a tool-using agent loop (run_agent).
 """
 import json
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -38,17 +41,23 @@ RETRIES = 3
 RETRY_CODES = {429, 500, 502, 503, 504}
 
 
+def setting(step, name, default=""):
+    """NAME_<STEP> if set, else NAME, else the default."""
+    return os.getenv(f"{name}_{step.upper()}") or os.getenv(name) or default
+
+
 def model_for(step):
-    return os.getenv(f"LLM_MODEL_{step.upper()}") or os.getenv("LLM_MODEL", "")
+    return setting(step, "LLM_MODEL")
 
 
 def configured(step):
-    return bool(os.getenv("LLM_BASE_URL") and os.getenv("LLM_API_KEY") and model_for(step))
+    return bool(setting(step, "LLM_BASE_URL") and setting(step, "LLM_API_KEY") and model_for(step))
 
 
 def check(step="pcap_verdict"):
     """Test the settings with one tiny request. Prints what it finds, never the key. Returns True if it works."""
-    base, key, model = os.getenv("LLM_BASE_URL", ""), os.getenv("LLM_API_KEY", ""), model_for(step)
+    base, key, model = setting(step, "LLM_BASE_URL"), setting(step, "LLM_API_KEY"), model_for(step)
+    print(f"Settings for step {step}")
     print(f"LLM_BASE_URL: {base or 'MISSING'}")
     print(f"LLM_API_KEY:  {'set (' + str(len(key)) + ' characters)' if key else 'MISSING'}")
     print(f"LLM_MODEL:    {model or 'MISSING'}")
@@ -71,10 +80,16 @@ def check(step="pcap_verdict"):
     return True
 
 
+def parse_json(text):
+    """A reply's JSON without a <think> block or ``` fences. Raises ValueError if it is not JSON."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    return json.loads(text.removeprefix("```json").removeprefix("```").removesuffix("```").strip())
+
+
 def chat(step, system, user, timeout=None):
     """Send one system+user message, return the model's text reply."""
-    timeout = timeout or float(os.getenv("LLM_TIMEOUT", "600"))
-    url = os.environ["LLM_BASE_URL"].rstrip("/")
+    timeout = timeout or float(setting(step, "LLM_TIMEOUT", "600"))
+    url = setting(step, "LLM_BASE_URL").rstrip("/")
     if not url.endswith("/chat/completions"):  # accept either the base URL or the full endpoint
         url += "/chat/completions"
     body = json.dumps({
@@ -85,7 +100,7 @@ def chat(step, system, user, timeout=None):
     req = urllib.request.Request(
         url, data=body,
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {os.environ['LLM_API_KEY']}"})
+                 "Authorization": f"Bearer {setting(step, 'LLM_API_KEY')}"})
     for attempt in range(RETRIES + 1):
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:

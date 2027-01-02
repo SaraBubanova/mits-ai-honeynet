@@ -31,7 +31,7 @@ log = logging.getLogger("honeynet")
 # Order matters: later steps read what earlier ones wrote.
 SOURCES = {
     "suricata": ["suricata_verdict"],
-    "cowrie": ["cowrie_classifier", "cowrie_verdict"],
+    "cowrie": ["cowrie_verdict"],
     "pcap": ["pcap_split", "pcap_flows", "pcap_enrich", "pcap_cluster", "pcap_actors", "pcap_verdict"],
 }
 AFTER_SOURCES = ["summary", "visualiser", "pdf"]
@@ -137,12 +137,14 @@ def main(argv=None):
     p_run.add_argument("target", choices=[*SOURCES, "all"])
     p_step = sub.add_parser("step", parents=[inputs], help="run one step")
     p_step.add_argument("name", choices=ALL_STEPS)
-    sub.add_parser("check-llm", help="test the LLM settings in .env with one small request")
+    p_check = sub.add_parser("check-llm", help="test the LLM settings in .env with one small request")
+    p_check.add_argument("--step", default="pcap_verdict", choices=ALL_STEPS,
+                         help="test the settings this step uses (its _<STEP> overrides included)")
     args = ap.parse_args(argv)
 
     if args.command == "check-llm":
         from . import llm
-        sys.exit(0 if llm.check() else 1)
+        sys.exit(0 if llm.check(args.step) else 1)
 
     cfg = RunConfig(pcap_dir=args.pcap_dir, cowrie_dir=args.cowrie_dir,
                     suricata_dir=args.suricata_dir, results_dir=args.results_dir)

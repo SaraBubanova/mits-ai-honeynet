@@ -402,8 +402,10 @@ def build_summary(records, stats):
 
 # ---------- run everything
 
-def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
+def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT, events=None):
+  """events: where the per-session events go (default out_dir/events/cowrie.csv)."""
   folder, out_dir = Path(folder), Path(out_dir)
+  events = Path(events) if events else out_dir / "events" / "cowrie.csv"
   if not folder.is_dir():
     sys.exit(f"No logs folder {folder}. Put the cowrie logs there or give the folder as the first argument.")
   if out_dir.resolve() == folder.resolve():
@@ -432,7 +434,6 @@ def main(folder=DEFAULT_LOGS, out_dir=DEFAULT_OUTPUT):
     Path(output).write_text(json.dumps({"generated_at": datetime.now().isoformat(timespec="seconds"),
                                         "summary": summary, "verdicts": result}, indent=2))
     print(f"{len(result)} verdicts written to {output} ({n_active} IPs did more than connect, {len(records):,} IPs in total)")
-    events = out_dir / "events" / "cowrie.csv"
     print(f"{write_events(stats['sessions'], events):,} sessions written to {events}")
     print(f"Summary: {summary['ips_only_connected']:,} only connected, {summary['ips_tried_login']:,} tried to log in, "
           f"{summary['ips_ran_commands']:,} ran commands, {summary['ips_used_as_proxy']:,} used it as a proxy; "

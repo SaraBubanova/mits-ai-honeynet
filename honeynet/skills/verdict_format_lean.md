@@ -9,10 +9,8 @@ Always fill in:
 - `severity`: info, low, medium, high or critical.
 - `confidence`: 0 to 1.
 - `summary`: 1 or 2 sentences.
-- `evidence`: at most 3 short plain strings, each a fact from the data (a count, a share, an auth outcome).
+- `evidence`: at most 3 short plain strings with what you conclude from the data (the counts are added by the code).
 - `behaviours`: list, as many as the data supports.
-- `compromise_status`: none, attempted, confirmed or unknown.
-  `confirmed` only if there is at least one auth 'success'. Missing data is `unknown`, never `none`.
 - `role`: attacker, compromised_host, victim, scanner_or_researcher, benign or unknown.
   A monitored machine scanning outwards is a compromised_host, not an attacker.
 
@@ -23,4 +21,5 @@ If no value fits, leave it out.
 Rules:
 - Base everything only on the data given. If a number is not in the data, do not write it.
 - "Unknown" outcome fields mean the pipeline did not capture them. They are not evidence that nothing happened.
-- The code fills in everything else (`source`, `model`, `entity_type`, `direction`, times, counts, `members`). Do not set them.
+- The code fills in everything else (`source`, `model`, `entity_type`, `direction`, `compromise_status`, `indicators`,
+  times, counts, `members`) and adds the counts to `evidence`. Do not set or repeat them.
